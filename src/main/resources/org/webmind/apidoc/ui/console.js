@@ -14,6 +14,7 @@
         const scope = specUrl.pathname;
         const groupStates = new Map();
         const searchGroupStates = new Map();
+        const requestDrafts = new Map();
         const globalHeaderKey = `webmind-apidoc:global-header:${scope}`;
         const globalHeaderDialog = $("#global-header-dialog")[0];
         const requestHistoryDialog = $("#request-history-dialog")[0];
@@ -187,6 +188,7 @@
 
         function selectOperation(operation, record) {
             hideValueHistory();
+            rememberRequestDraft();
             selection++;
             currentOperation = operation;
             selectedRecord = record;
@@ -198,7 +200,7 @@
             $("#operation-description").text(operation.description || "").prop("hidden", !operation.description);
             $("#restore-notice").text(operation.archived ? "该接口已从文档移除，可查看这次请求的记录。" : "已回填历史请求。认证参数需重新输入。")
                 .prop("hidden", !record);
-            renderRequest(operation, record?.draft);
+            renderRequest(operation, record ? record.draft : requestDrafts.get(operation.key));
             renderResponseDocs(operation);
             renderOperations();
             renderHistory();
@@ -241,7 +243,8 @@
             $("#body-fields").prop("hidden", !permitsBody);
             $("#body-unavailable").prop("hidden", permitsBody);
             $("#body-label").text(operation.requestBody?.required ? "请求体（必填）" : "请求体");
-            $("#body-input").val(draft?.body ?? "").removeData("initialBody");
+            const body = $("#body-input").val(draft?.body ?? "").removeData("initialBody");
+            if (draft?.initialBody !== undefined) body.data("initialBody", draft.initialBody);
             if (!draft) fillBodyDefaults();
             updateBodyHint();
             setRequestError("");
@@ -304,8 +307,11 @@
             }
             const value = draft ? restored : initial;
             setParameterFieldValue(input, value);
-            if (parameter.in === "header" && !api.hasParameterValue(parameter, restored)) {
-                input.data("initialHeader", { value, type: input.attr("type") })
+            const initialHeaders = draft?.initialHeaders;
+            const inheritsHeader = initialHeaders?.has(parameter.key) ?? !api.hasParameterValue(parameter, restored);
+            if (parameter.in === "header" && inheritsHeader) {
+                const initialValue = initialHeaders ? initialHeaders.get(parameter.key) : value;
+                input.data("initialHeader", { value: initialValue, type: input.attr("type") })
                     .one("input change", () => input.removeData("initialHeader").removeAttr("data-global-header"));
             }
             return input;
@@ -608,6 +614,18 @@
                 return { name: this.dataset.globalHeader, value: this.value };
             }).get();
             return { origin: globalHeaders?.origin, headers };
+        }
+
+        function rememberRequestDraft() {
+            if (!currentOperation) return;
+            const initialHeaders = new Map();
+            $("#header-fields .parameter-input").each(function () {
+                const initial = $(this).data("initialHeader");
+                if (initial) initialHeaders.set(this.dataset.parameterKey, initial.value);
+            });
+            requestDrafts.set(currentOperation.key, {
+                ...collectDraft(), initialHeaders, initialBody: $("#body-input").data("initialBody")
+            });
         }
 
         function collectDraft() {
@@ -944,12 +962,14 @@
         }
 
         async function openRequestHistory() {
+            if (!currentOperation) return;
+            const operationKey = currentOperation.key;
             const list = $("#request-history-list").empty().prop("hidden", true);
             const status = $("#request-history-status").text("正在读取请求历史…").prop("hidden", false);
             requestHistoryDialog.showModal();
             try {
-                const recent = await history.recent(scope);
-                if (!requestHistoryDialog.open) return;
+                const recent = await history.recent(scope, record => record.operationKey === operationKey ? record : undefined);
+                if (!requestHistoryDialog.open || currentOperation.key !== operationKey) return;
                 list.empty();
                 for (const [index, record] of recent.entries()) {
                     const statusCode = record.status ?? "—";
@@ -969,7 +989,7 @@
                         restoreRecord(record);
                     }).appendTo(item);
                 }
-                status.text("暂无请求记录").prop("hidden", recent.length > 0);
+                status.text("当前接口暂无请求记录").prop("hidden", recent.length > 0);
                 list.prop("hidden", !recent.length);
             } catch {
                 status.text("当前无法读取浏览器中的记录。");
