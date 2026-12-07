@@ -3,6 +3,7 @@
 
     const databaseName = "webmind-apidoc";
     const storeName = "requests";
+    const recentLimit = 10;
     let connection;
 
     function openDatabase() {
@@ -54,11 +55,26 @@
         });
     }
 
+    function recent(scope, valueFor = record => record) {
+        const values = new Set();
+        return access("readonly", store => {
+            const request = store.index("scope").openCursor(IDBKeyRange.only(scope), "prev");
+            request.onsuccess = () => {
+                const cursor = request.result;
+                if (!cursor) return;
+                const value = valueFor(cursor.value);
+                if (value !== undefined) values.add(value);
+                if (values.size < recentLimit) cursor.continue();
+            };
+        }).then(() => [...values]);
+    }
+
     window.WebMindHistory = {
         async list(scope) {
             const records = await access("readonly", store => store.index("scope").getAll(scope));
             return records.reverse();
         },
+        recent,
         add: record => access("readwrite", store => store.add(record)),
         remove: id => access("readwrite", store => store.delete(id)),
         clear

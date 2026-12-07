@@ -154,19 +154,46 @@
         return { string: "string", integer: 0, number: 0, boolean: false, array: [], object: {}, null: null }[type];
     }
 
+    function schemaDefaults(document, schema, references = new Set()) {
+        if (!schema || (schema.$ref && references.has(schema.$ref))) return undefined;
+        const model = resolveReference(document, schema);
+        if (Object.hasOwn(model, "default")) return model.default;
+
+        const nextReferences = schema.$ref ? new Set([...references, schema.$ref]) : references;
+        const fields = Object.entries(model.properties || {})
+            .filter(([, field]) => !resolveReference(document, field)?.readOnly)
+            .map(([name, field]) => [name, schemaDefaults(document, field, nextReferences)])
+            .filter(([, value]) => value !== undefined);
+        const inherited = (model.allOf || []).flatMap(variant => {
+            const value = schemaDefaults(document, variant, nextReferences);
+            return value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : [];
+        });
+        return fields.length || inherited.length ? Object.fromEntries([...inherited, ...fields]) : undefined;
+    }
+
+    function enumValues(schema) {
+        return Array.isArray(schema?.enum) ? schema.enum : [];
+    }
+
     function schemaFieldDescriptions(document, schema) {
         const fields = new Map();
         const references = new Set();
-        visit(schema, "");
-        return [...fields].map(([path, descriptions]) => ({ path, description: [...descriptions].join("\n") }));
+        visit(schema, "", []);
+        return [...fields].map(([path, { descriptions, allowedValues, jsonPath }]) => ({
+            path: path || "值", description: [...descriptions].join("\n"), allowedValues: [...allowedValues], jsonPath
+        }));
 
-        function visit(value, path) {
+        function visit(value, path, jsonPath) {
             if (!value || typeof value !== "object") return;
             const model = resolveReference(document, value);
+            const writablePath = model.readOnly ? null : jsonPath;
             const description = typeof model.description === "string" ? model.description.trim() : "";
-            if (path && description) {
-                if (!fields.has(path)) fields.set(path, new Set());
-                fields.get(path).add(description);
+            const values = enumValues(model);
+            if ((path && description) || values.length) {
+                if (!fields.has(path)) fields.set(path, { descriptions: new Set(), allowedValues: new Set(), jsonPath: writablePath });
+                const field = fields.get(path);
+                if (description) field.descriptions.add(description);
+                for (const value of values) field.allowedValues.add(JSON.stringify(value));
             }
 
             const ref = value.$ref;
@@ -174,15 +201,83 @@
             if (ref) references.add(ref);
             for (const [name, property] of Object.entries(model.properties || {})) {
                 const field = name && !/[.\[\]*]/.test(name) ? (path ? `${path}.${name}` : name) : `${path}[${JSON.stringify(name)}]`;
-                visit(property, field);
+                visit(property, field, writablePath && [...writablePath, name]);
             }
-            visit(model.items, `${path}[]`);
-            visit(model.additionalProperties, path ? `${path}.*` : "*");
-            if (Array.isArray(model.prefixItems)) model.prefixItems.forEach((item, index) => visit(item, `${path}[${index}]`));
+            // null marks an array position to resolve from the current request body.
+            visit(model.items, `${path}[]`, writablePath && [...writablePath, null]);
+            visit(model.additionalProperties, path ? `${path}.*` : "*", null);
+            if (Array.isArray(model.prefixItems)) {
+                model.prefixItems.forEach((item, index) => visit(item, `${path}[${index}]`, writablePath && [...writablePath, index]));
+            }
             for (const keyword of ["allOf", "oneOf", "anyOf"]) {
-                if (Array.isArray(model[keyword])) model[keyword].forEach(variant => visit(variant, path));
+                if (Array.isArray(model[keyword])) model[keyword].forEach(variant => visit(variant, path, writablePath));
             }
             if (ref) references.delete(ref);
+        }
+    }
+
+    function updateJsonValue(text, path, jsonValue) {
+        if (!text.trim()) return jsonBranch(path, jsonValue);
+        try {
+            JSON.parse(text);
+        } catch {
+            throw new Error("请先修正请求体中的 JSON，再选择枚举值。");
+        }
+
+        let node = jsonValueRanges(text);
+        for (const [index, key] of path.entries()) {
+            if (!node.children || node.array !== (typeof key === "number")) {
+                throw new Error("目标字段所在的对象或数组与请求体不匹配。");
+            }
+            if (!node.children.has(key)) {
+                const value = jsonBranch(path.slice(index + 1), jsonValue);
+                const member = node.array ? "null, ".repeat(key - node.children.size) + value : `${JSON.stringify(key)}: ${value}`;
+                const indent = text.slice(node.contentEnd, node.end - 1);
+                const spacing = indent.includes("\n") ? indent + "  " : node.children.size ? " " : "";
+                const separator = node.children.size ? "," : "";
+                return text.slice(0, node.contentEnd) + separator + spacing + member + text.slice(node.contentEnd);
+            }
+            node = node.children.get(key);
+        }
+        return text.slice(0, node.start) + jsonValue + text.slice(node.end);
+    }
+
+    function jsonBranch(path, value) {
+        return path.reduceRight((child, key) => typeof key === "number"
+            ? `[${"null, ".repeat(key)}${child}]`
+            : `{${JSON.stringify(key)}: ${child}}`, value);
+    }
+
+    // Read source ranges after validation so edits preserve other tokens, including large numbers.
+    function jsonValueRanges(text) {
+        const tokens = text.matchAll(/"(?:\\.|[^"\\])*"|[{}\[\],:]|[^{}\[\],:\s]+/g);
+        let next = tokens.next().value;
+        return readValue();
+
+        function consume() {
+            const token = next;
+            next = tokens.next().value;
+            return token;
+        }
+
+        function readValue() {
+            const token = consume();
+            const start = token.index;
+            if (token[0] !== "{" && token[0] !== "[") return { start, end: start + token[0].length };
+
+            const array = token[0] === "[";
+            const close = array ? "]" : "}";
+            const children = new Map();
+            let contentEnd = start + 1;
+            while (next[0] !== close) {
+                const key = array ? children.size : JSON.parse(consume()[0]);
+                if (!array) consume(); // colon
+                const value = readValue();
+                children.set(key, value);
+                contentEnd = value.end;
+                if (next[0] === ",") consume();
+            }
+            return { start, end: consume().index + 1, contentEnd, children, array };
         }
     }
 
@@ -218,6 +313,10 @@
         } catch {
             throw new Error(`参数 ${parameter.name} 的值与文档类型不符。`);
         }
+    }
+
+    function hasParameterValue(parameter, value) {
+        return typeof value === "string" && (Boolean(value.trim()) || enumValues(parameter.schema).includes(value));
     }
 
     function parseObject(text) {
@@ -275,7 +374,7 @@
         let path = operation.path;
         for (const parameter of operation.parameters.filter(item => item.in === "path")) {
             const raw = draft.parameters[parameter.key];
-            if (!raw?.trim()) {
+            if (!hasParameterValue(parameter, raw)) {
                 if (strict) throw new Error(`请填写路径参数 ${parameter.name}。`);
                 continue;
             }
@@ -288,7 +387,7 @@
         url.pathname = url.pathname.replace(/\/$/, "") + path;
         for (const parameter of operation.parameters.filter(item => item.in === "query")) {
             const raw = draft.parameters[parameter.key];
-            if (!raw?.trim()) {
+            if (!hasParameterValue(parameter, raw)) {
                 if (strict && parameter.required) throw new Error(`请填写查询参数 ${parameter.name}。`);
                 continue;
             }
@@ -307,7 +406,7 @@
         const headerParameters = operation.parameters.filter(item => item.in === "header");
         for (const parameter of headerParameters) {
             const raw = draft.parameters[parameter.key];
-            if (raw?.trim()) headers.set(parameter.name, simpleValue(parameterValue(parameter, raw), parameter.explode));
+            if (hasParameterValue(parameter, raw)) headers.set(parameter.name, simpleValue(parameterValue(parameter, raw), parameter.explode));
         }
         for (const { name, value } of draft.headers) {
             if (name.trim()) headers.set(name.trim(), value);
@@ -315,8 +414,10 @@
         const inherited = globalHeaders?.origin === url.origin
             ? globalHeaders.headers.filter(({ name }) => !headers.has(name)) : [];
         for (const { name, value } of inherited) headers.set(name, value);
-        for (const { required, name } of headerParameters) {
-            if (required && !headers.get(name)) throw new Error(`请填写请求头 ${name}。`);
+        for (const parameter of headerParameters) {
+            if (parameter.required && !hasParameterValue(parameter, headers.get(parameter.name))) {
+                throw new Error(`请填写请求头 ${parameter.name}。`);
+            }
         }
         const body = buildBody(operation, draft, headers);
         const options = { method: operation.method, headers, body, credentials: "same-origin" };
@@ -407,7 +508,8 @@
     }
 
     window.WebMindOpenApi = {
-        resolveReference, operationList, groupOperations, exampleValue, schemaExample, schemaFieldDescriptions, responseBodySchemas,
+        resolveReference, operationList, groupOperations, exampleValue, schemaExample, schemaDefaults, schemaFieldDescriptions,
+        responseBodySchemas, enumValues, updateJsonValue, hasParameterValue,
         projectUrl, buildRequest,
         baseMediaType, isJson, permitsBody, credentialsFor, historySnapshot
     };

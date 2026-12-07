@@ -35,6 +35,9 @@ public class TestEndpoint {
 
     @Mapping(value = {"/account1/${id}", "/account2/${id}"}, method = RequestMethod.GET)
     @Operation(operationId = "lookupAccount", summary = "Look up an account")
+    @Parameter(name= "Authorization", in = ParameterIn.HEADER, description = "Bear Token", schema = @Schema(type = "string", defaultValue = "Bearer xx"))
+    @Parameter(name = "X-Timestamp", in = ParameterIn.HEADER, description = "请求时间戳 ms", schema = @Schema(type = "integer"))
+    @Parameter(name = "X-Device-Type", in = ParameterIn.HEADER, description = "渠道类型:web/ios/android", schema = @Schema(allowableValues = {"web","ios","android"}))
     public Account lookup2(long accountIdentifier) {
         return new Account("Joe: "+ accountIdentifier);
     }
@@ -120,6 +123,8 @@ public class TestEndpoint {
     public static class Payload {
         @Schema(description = "A display name")
         public String name;
+        @Schema(description = "Type", allowableValues = {"Male", "Female"})
+        public String type;
     }
 
     @Schema(name = "Collision")

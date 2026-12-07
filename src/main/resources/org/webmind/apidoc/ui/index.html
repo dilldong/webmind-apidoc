@@ -45,7 +45,7 @@
         </section>
         <section id="nav-history" class="navigation-pane" aria-label="请求历史列表" hidden>
             <div class="history-toolbar">
-                <p>保存在当前浏览器</p>
+                <p>已保存在当前浏览器</p>
                 <button type="button" id="clear-history" class="text-button" disabled>清空</button>
             </div>
             <div id="history-list" class="navigation-list"></div>
@@ -82,6 +82,13 @@
                             </div>
                             <div class="flex flex-wrap items-center gap-2">
                                 <button type="button" class="button secondary-button" id="cancel-request" hidden>取消</button>
+                                <button type="button" class="button secondary-button icon-button" id="choose-request-history"
+                                        aria-label="选择历史" title="选择历史" aria-haspopup="dialog" aria-controls="request-history-dialog">
+                                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                                        <path d="M3 12a9 9 0 1 1 2.64 6.36M3 7v5h5m4-4v4l3 2"/>
+                                    </svg>
+                                </button>
                                 <button type="submit" class="button primary-button" id="send-request">发送请求</button>
                             </div>
                         </div>
@@ -169,6 +176,32 @@
         </div>
     </main>
 </div>
+
+<dialog id="request-history-dialog" class="settings-dialog request-history-dialog"
+        aria-labelledby="request-history-heading" aria-describedby="request-history-description">
+    <form method="dialog" class="settings-form">
+        <header class="request-history-header">
+            <div>
+                <h2 id="request-history-heading" class="card-title">最近请求</h2>
+                <p id="request-history-description" class="card-subtitle">
+                    展示最近10条记录，更多请前往<button type="button" class="text-button" id="view-all-request-history"
+                                                aria-controls="nav-history">全部请求历史</button>
+                </p>
+            </div>
+            <button type="submit" class="button secondary-button icon-button" aria-label="关闭请求历史" title="关闭" autofocus>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" aria-hidden="true" focusable="false">
+                    <path d="M6 6l12 12M18 6 6 18"/>
+                </svg>
+            </button>
+        </header>
+        <ol id="request-history-list" class="request-history-list" hidden></ol>
+        <p id="request-history-status" class="field-help" role="status"></p>
+        <footer class="settings-actions">
+            <button type="submit" class="button secondary-button">关闭</button>
+        </footer>
+    </form>
+</dialog>
 
 <dialog id="global-header-dialog" class="settings-dialog" aria-labelledby="global-header-heading">
     <form id="global-header-form" class="settings-form" novalidate>

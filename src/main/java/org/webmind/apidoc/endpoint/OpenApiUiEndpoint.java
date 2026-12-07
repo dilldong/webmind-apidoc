@@ -32,7 +32,7 @@ public class OpenApiUiEndpoint {
     private static final String JAVASCRIPT = "text/javascript";
 
     private static final Map<String, Asset> ASSETS = Map.of(
-            "styles", new Asset("console.min.css", "text/css"),
+            "styles", new Asset("console.tailwind.min.css", "text/css"),
             "jquery", new Asset("jquery.min.js", JAVASCRIPT),
             "openapi", new Asset("openapi.min.js", JAVASCRIPT),
             "history", new Asset("history.min.js", JAVASCRIPT),
