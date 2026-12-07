@@ -15,6 +15,7 @@
         const groupStates = new Map();
         const searchGroupStates = new Map();
         const requestDrafts = new Map();
+        const unsavedResponses = new Map();
         const globalHeaderKey = `webmind-apidoc:global-header:${scope}`;
         const globalHeaderDialog = $("#global-header-dialog")[0];
         const requestHistoryDialog = $("#request-history-dialog")[0];
@@ -33,6 +34,7 @@
         let records = [];
         let controller;
         let selection = 0;
+        let restoreLatestBody = false;
         let toastTimer;
         let valueHistoryRequest;
 
@@ -90,10 +92,14 @@
         $("#add-query").on("click", () => addRow($("#query-fields"), "query"));
         $("#add-header").on("click", () => addRow($("#extra-header-fields"), "header"));
         $("#body-type").on("change", () => {
+            restoreLatestBody = false;
             fillBodyDefaults();
             updateBodyHint();
         });
-        $("#body-input").on("input", syncBodyEnumFields);
+        $("#body-input").on("input", () => {
+            restoreLatestBody = false;
+            syncBodyEnumFields();
+        });
         $("#request-field-descriptions").on("toggle", syncBodyEnumFields);
         $("#insert-example").on("click", insertBodyExample);
         $("#copy-response").on("click", copyResponse);
@@ -189,9 +195,11 @@
         function selectOperation(operation, record) {
             hideValueHistory();
             rememberRequestDraft();
-            selection++;
+            const revision = ++selection;
             currentOperation = operation;
             selectedRecord = record;
+            const draft = record ? record.draft : requestDrafts.get(operation.key);
+            restoreLatestBody = !record && (draft?.restoreLatestBody ?? !draft);
             $("#operation-workspace").prop("hidden", false);
             $("#load-state").prop("hidden", true);
             $("#operation-method").attr("data-method", operation.method).text(operation.method);
@@ -200,12 +208,13 @@
             $("#operation-description").text(operation.description || "").prop("hidden", !operation.description);
             $("#restore-notice").text(operation.archived ? "该接口已从文档移除，可查看这次请求的记录。" : "已回填历史请求。认证参数需重新输入。")
                 .prop("hidden", !record);
-            renderRequest(operation, record ? record.draft : requestDrafts.get(operation.key));
+            renderRequest(operation, draft);
             renderResponseDocs(operation);
             renderOperations();
             renderHistory();
             switchPanel("response", "content");
             renderResponse(record);
+            if (!record) loadLatestResponse(operation, revision);
             updateSendButton();
         }
 
@@ -233,6 +242,13 @@
             $("#query-fields, #extra-header-fields").empty();
             (draft?.query || []).forEach(row => addRow($("#query-fields"), "query", row));
             (draft?.headers || []).forEach(row => addRow($("#extra-header-fields"), "header", row));
+            renderRequestBody(operation, draft);
+            setRequestError("");
+            fillGlobalHeaders();
+            refreshUrl();
+        }
+
+        function renderRequestBody(operation, draft) {
             const documentedMedia = Object.keys(operation.requestBody?.content || {});
             const mediaTypes = documentedMedia.length ? documentedMedia : [...defaultMediaTypes];
             if (draft?.mediaType && !mediaTypes.includes(draft.mediaType)) mediaTypes.push(draft.mediaType);
@@ -247,9 +263,6 @@
             if (draft?.initialBody !== undefined) body.data("initialBody", draft.initialBody);
             if (!draft) fillBodyDefaults();
             updateBodyHint();
-            setRequestError("");
-            fillGlobalHeaders();
-            refreshUrl();
         }
 
         function createParameterGroup(container, title, parameters, draft, append = false) {
@@ -624,7 +637,7 @@
                 if (initial) initialHeaders.set(this.dataset.parameterKey, initial.value);
             });
             requestDrafts.set(currentOperation.key, {
-                ...collectDraft(), initialHeaders, initialBody: $("#body-input").data("initialBody")
+                ...collectDraft(), initialHeaders, initialBody: $("#body-input").data("initialBody"), restoreLatestBody
             });
         }
 
@@ -736,6 +749,7 @@
                 setRequestError(error.message || "请检查请求参数。");
                 return;
             }
+            restoreLatestBody = false;
             const revision = ++selection;
             const snapshot = api.historySnapshot(operation, draft, request.url, credentials);
             const record = {
@@ -762,9 +776,14 @@
                 controller = null;
                 updateSendButton();
             }
-            if (revision === selection) renderResponse(record);
+            unsavedResponses.set(operation.key, record);
+            if (revision === selection || (currentOperation === operation && !selectedRecord)) {
+                selection++;
+                renderResponse(record);
+            }
             try {
                 record.id = await history.add(record);
+                if (unsavedResponses.get(operation.key) === record) unsavedResponses.delete(operation.key);
                 records = [record, ...records.filter(item => item.id !== record.id)];
                 renderHistory();
             } catch {
@@ -842,6 +861,23 @@
             $("#response-empty").prop("hidden", false);
             $("#response-header-list").empty();
             $("#response-headers-empty").prop("hidden", false);
+        }
+
+        async function loadLatestResponse(operation, revision) {
+            let record = unsavedResponses.get(operation.key);
+            if (!record) {
+                try {
+                    [record] = await recentRequests(operation.key, 1);
+                } catch {
+                    record = records.find(item => item.operationKey === operation.key);
+                }
+            }
+            if (revision !== selection || !record) return;
+            if (restoreLatestBody && typeof record.draft?.body === "string") {
+                if (valueHistoryRequest?.input.id === "body-input") hideValueHistory();
+                renderRequestBody(operation, record.draft);
+            }
+            renderResponse(record);
         }
 
         async function renderResponse(record) {
@@ -961,6 +997,10 @@
             });
         }
 
+        function recentRequests(operationKey, limit) {
+            return history.recent(scope, record => record.operationKey === operationKey ? record : undefined, limit);
+        }
+
         async function openRequestHistory() {
             if (!currentOperation) return;
             const operationKey = currentOperation.key;
@@ -968,7 +1008,7 @@
             const status = $("#request-history-status").text("正在读取请求历史…").prop("hidden", false);
             requestHistoryDialog.showModal();
             try {
-                const recent = await history.recent(scope, record => record.operationKey === operationKey ? record : undefined);
+                const recent = await recentRequests(operationKey);
                 if (!requestHistoryDialog.open || currentOperation.key !== operationKey) return;
                 list.empty();
                 for (const [index, record] of recent.entries()) {
@@ -1041,6 +1081,7 @@
             if (!window.confirm("清空当前应用的请求历史？")) return;
             try {
                 await history.clear(scope);
+                unsavedResponses.clear();
                 selectedRecord = undefined;
                 await loadHistory();
                 notify("已清空请求历史");

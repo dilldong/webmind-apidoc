@@ -55,7 +55,7 @@
         });
     }
 
-    function recent(scope, valueFor = record => record) {
+    function recent(scope, valueFor = record => record, limit = recentLimit) {
         const values = new Set();
         return access("readonly", store => {
             const request = store.index("scope").openCursor(IDBKeyRange.only(scope), "prev");
@@ -64,7 +64,7 @@
                 if (!cursor) return;
                 const value = valueFor(cursor.value);
                 if (value !== undefined) values.add(value);
-                if (values.size < recentLimit) cursor.continue();
+                if (values.size < limit) cursor.continue();
             };
         }).then(() => [...values]);
     }
