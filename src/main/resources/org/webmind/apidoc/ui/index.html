@@ -22,7 +22,7 @@
         </div>
         <div class="topbar-actions">
             <button type="button" id="configure-global-header" class="topbar-link global-header-button" aria-haspopup="dialog">全局请求头</button>
-            <span id="spec-version" class="spec-version" hidden></span>
+            <button type="button" id="spec-version" class="topbar-link" title="在新标签页打开 OpenAPI JSON" hidden></button>
         </div>
     </div>
 </header>
@@ -92,26 +92,28 @@
                                 <button type="submit" class="button primary-button" id="send-request">发送请求</button>
                             </div>
                         </div>
+                        <p id="request-error" class="error-message" role="alert" hidden></p>
                         <div class="request-target">
                             <label class="field-label" for="server-select">服务地址</label>
                             <select id="server-select" class="field"></select>
                             <code id="request-url" class="request-url" aria-label="请求 URL"></code>
                         </div>
                         <div class="panel-tabs" aria-label="请求配置">
-                            <button type="button" class="panel-tab is-active" data-request-tab="parameters" aria-pressed="true">参数</button>
-                            <button type="button" class="panel-tab" data-request-tab="headers" aria-pressed="false">请求头</button>
+                            <button type="button" class="panel-tab is-active" data-request-tab="headers" aria-pressed="true">请求头</button>
+                            <button type="button" class="panel-tab" data-request-tab="parameters" aria-pressed="false">参数</button>
                             <button type="button" class="panel-tab" data-request-tab="body" aria-pressed="false">请求体</button>
+                            <button type="button" class="panel-tab" data-request-tab="field-descriptions" aria-pressed="false">请求体字段说明</button>
                         </div>
-                        <div id="request-parameters" class="panel-body">
-                            <div id="parameter-fields"></div>
-                            <div id="query-fields"></div>
-                            <button type="button" id="add-query" class="text-button add-field">添加查询参数</button>
-                        </div>
-                        <div id="request-headers" class="panel-body" hidden>
+                        <div id="request-headers" class="panel-body">
                             <div id="header-fields"></div>
                             <div id="extra-header-fields"></div>
                             <button type="button" id="add-header" class="text-button add-field">添加请求头</button>
                             <p id="cookie-notice" class="field-help mt-3" hidden></p>
+                        </div>
+                        <div id="request-parameters" class="panel-body" hidden>
+                            <div id="parameter-fields"></div>
+                            <div id="query-fields"></div>
+                            <button type="button" id="add-query" class="text-button add-field">添加查询参数</button>
                         </div>
                         <div id="request-body" class="panel-body" hidden>
                             <p id="body-unavailable" class="field-help" hidden>当前方法不支持浏览器请求体。</p>
@@ -123,17 +125,9 @@
                                 <label class="field-label mt-4" for="body-input" id="body-label">请求体</label>
                                 <textarea id="body-input" class="field body-editor" rows="9" spellcheck="false"></textarea>
                                 <p id="body-help" class="field-help mt-2" hidden></p>
-                                <details id="request-field-descriptions" class="schema-detail" hidden>
-                                    <summary>请求字段说明</summary>
-                                    <div class="schema-field-groups"></div>
-                                </details>
-                                <details id="body-schema" class="schema-detail" hidden>
-                                    <summary>查看请求模型</summary>
-                                    <pre id="body-schema-code" class="schema-code"></pre>
-                                </details>
                             </div>
                         </div>
-                        <p id="request-error" class="error-message" role="alert" hidden></p>
+                        <div id="request-field-descriptions" class="panel-body" hidden></div>
                     </form>
                 </section>
 
@@ -147,8 +141,8 @@
                     </div>
                     <div class="panel-tabs" aria-label="响应查看">
                         <button type="button" class="panel-tab is-active" data-response-tab="content" aria-pressed="true">响应体</button>
+                        <button type="button" class="panel-tab" data-response-tab="field-descriptions" aria-pressed="false">响应字段说明</button>
                         <button type="button" class="panel-tab" data-response-tab="headers" aria-pressed="false">响应头</button>
-                        <button type="button" class="panel-tab" data-response-tab="docs" aria-pressed="false">响应文档</button>
                     </div>
                     <div id="response-content" class="response-content">
                         <div class="result-toolbar" id="result-actions" hidden>
@@ -159,17 +153,11 @@
                         <p id="response-empty" class="response-empty">发送请求后，响应内容会显示在这里。</p>
                         <pre id="response-code" class="response-code" tabindex="0" hidden></pre>
                         <p id="response-note" class="response-note" hidden></p>
-                        <details id="response-field-descriptions" class="schema-detail" hidden>
-                            <summary>响应字段说明</summary>
-                            <div class="schema-field-groups"></div>
-                        </details>
                     </div>
+                    <div id="response-field-descriptions" class="panel-body" hidden></div>
                     <div id="response-headers" class="panel-body" hidden>
                         <dl id="response-header-list" class="response-header-list"></dl>
                         <p id="response-headers-empty" class="field-help">暂无可读取的响应头。</p>
-                    </div>
-                    <div id="response-docs" class="panel-body" hidden>
-                        <div id="response-doc-list"></div>
                     </div>
                 </section>
             </div>
@@ -214,7 +202,7 @@
             <div id="global-header-fields"></div>
             <button type="button" id="add-global-header" class="text-button add-field">添加请求头</button>
         </div>
-        <p class="field-help">配置保存在当前浏览器，重新打开后可继续使用。同名请求头可在单次请求中覆盖。</p>
+        <p class="field-help">配置保存在当前浏览器。仅自动填充接口已声明的同名请求头，可在单次请求中覆盖。</p>
         <p id="global-header-error" class="settings-error" role="alert" hidden></p>
         <footer class="settings-actions">
             <button type="button" id="clear-global-header" class="text-button mr-auto" hidden>清除配置</button>

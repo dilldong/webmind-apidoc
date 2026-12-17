@@ -39,14 +39,21 @@
         let valueHistoryRequest;
 
         $("#retry-load").on("click", loadDocument);
+        $("#spec-version").on("click", () => window.open(specUrl.href, "_blank", "noopener,noreferrer"));
         $("#endpoint-search").on("input", () => {
             searchGroupStates.clear();
             renderOperations();
         });
         $("[data-endpoint-groups]").on("click", function () { setEndpointGroups(this.dataset.endpointGroups === "expand"); });
         $("[data-navigation]").on("click", function () { switchNavigation($(this).data("navigation")); });
-        $("[data-request-tab]").on("click", function () { switchPanel("request", $(this).data("request-tab")); });
-        $("[data-response-tab]").on("click", function () { switchPanel("response", $(this).data("response-tab")); });
+        $("[data-request-tab]").on("click", function () {
+            switchPanel("request", this.dataset.requestTab);
+            renderRequestFieldDescriptions();
+        });
+        $("[data-response-tab]").on("click", function () {
+            switchPanel("response", this.dataset.responseTab);
+            renderResponseFieldDescriptions();
+        });
         $("#request-form")
             .on("input change", ".field", refreshUrl)
             .on("submit", sendRequest)
@@ -100,7 +107,6 @@
             restoreLatestBody = false;
             syncBodyEnumFields();
         });
-        $("#request-field-descriptions").on("toggle", syncBodyEnumFields);
         $("#insert-example").on("click", insertBodyExample);
         $("#copy-response").on("click", copyResponse);
         $("#download-response").on("click", downloadResponse);
@@ -209,7 +215,6 @@
             $("#restore-notice").text(operation.archived ? "该接口已从文档移除，可查看这次请求的记录。" : "已回填历史请求。认证参数需重新输入。")
                 .prop("hidden", !record);
             renderRequest(operation, draft);
-            renderResponseDocs(operation);
             renderOperations();
             renderHistory();
             switchPanel("response", "content");
@@ -283,9 +288,10 @@
                 if (itemValues.length) $("<span>", { class: "parameter-description block" })
                     .text(`每项可选值 ${itemValues.map(value => JSON.stringify(value)).join("、")}`).appendTo(info);
                 const input = createParameterField(parameter, draft).attr("id", id);
-                if (parameter.in === "header" && /timestamp/i.test(parameter.name)) {
+                const refresh = parameter.in === "header" && headerRefreshButton(input, parameter.name);
+                if (refresh) {
                     $("<div>", { class: "flex min-w-0 items-center gap-2" })
-                        .append(input.addClass("min-w-0"), timestampButton(input).attr("aria-label", `刷新 ${parameter.name} 时间戳`))
+                        .append(input.addClass("min-w-0"), refresh)
                         .appendTo(row);
                 } else {
                     input.appendTo(row);
@@ -361,12 +367,28 @@
             return !authorization && isPrivateParameter(parameter);
         }
 
-        function timestampButton(input) {
-            return $("<button>", { type: "button", class: "button secondary-button", title: "填入当前毫秒时间戳" })
-                .text("刷新").on("click", () => {
-                    setParameterFieldValue(input, String(Date.now()));
-                    input.trigger("input");
-                });
+        function compactUuid() {
+            if (crypto.randomUUID) return crypto.randomUUID().replaceAll("-", "");
+
+            // HTTP deployments may only expose getRandomValues. Set the UUID v4 version and variant bits.
+            const bytes = crypto.getRandomValues(new Uint8Array(16));
+            bytes[6] = (bytes[6] & 0x0f) | 0x40;
+            bytes[8] = (bytes[8] & 0x3f) | 0x80;
+            return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+        }
+
+        function headerRefreshButton(input, name) {
+            const isId = /^(?:x-)?(?:request|trace)-id$/i.test(name);
+            if (!isId && !/timestamp/i.test(name)) return;
+
+            return $("<button>", {
+                type: "button", class: "button secondary-button",
+                title: isId ? "生成不带连字符的 UUID" : "填入当前毫秒时间戳",
+                "aria-label": `刷新 ${name} ${isId ? "UUID" : "时间戳"}`
+            }).text("刷新").on("click", () => {
+                setParameterFieldValue(input, isId ? compactUuid() : String(Date.now()));
+                input.trigger("input");
+            });
         }
 
         function addRow(container, kind, values, plainText = false) {
@@ -380,10 +402,9 @@
                 .val(values?.value || "").appendTo(valueGroup);
             if (requestHeader) {
                 value.addClass("min-w-0");
-                const refresh = timestampButton(value).appendTo(valueGroup);
                 const updateRefresh = () => {
-                    const header = name.val().trim();
-                    refresh.prop("hidden", !/timestamp/i.test(header)).attr("aria-label", `刷新 ${header} 时间戳`);
+                    valueGroup.children("button").remove();
+                    headerRefreshButton(value, name.val().trim())?.appendTo(valueGroup);
                 };
                 name.on("input", updateRefresh);
                 updateRefresh();
@@ -393,28 +414,39 @@
                 name.on("input", markPrivate);
                 markPrivate();
             }
-            name.add(value).on("input", () => value.removeAttr("data-global-header"));
             $("<button>", { type: "button", class: "row-remove", title: `移除${label}`, "aria-label": `移除${label}` })
                 .text("×").on("click", () => { row.remove(); refreshUrl(); }).appendTo(row);
             if (!values) name.trigger("focus");
-            return row;
         }
 
         function updateBodyHint() {
             if (!currentOperation) return;
-            const type = $("#body-type").val();
-            const media = currentOperation.requestBody?.content?.[type];
-            const schema = api.resolveReference(definition, media?.schema);
-            const form = type === "multipart/form-data" || type === "application/x-www-form-urlencoded";
+            const type = api.baseMediaType($("#body-type").val());
+            const form = isForm(type);
             $("#body-input").attr("placeholder", form ? '{ "name": "value" }' : api.isJson(type) ? '{ "key": "value" }' : "输入请求体");
             const help = type === "multipart/form-data" ? "用 JSON 对象编辑表单字段。此处支持文本字段。"
                 : form ? "用 JSON 对象编辑表单字段，发送时会转换为 URL 编码。" : currentOperation.requestBody?.description || "";
             $("#body-help").text(help).prop("hidden", !help);
-            const fields = api.schemaFieldDescriptions(definition, media?.schema);
-            renderFieldDescriptions("#request-field-descriptions", [{ fields }], form || api.isJson(type));
-            $("#body-schema-code").text(schema ? JSON.stringify(schema, null, 2) : "");
-            $("#body-schema").prop("hidden", !schema).prop("open", false);
+            $("#request-field-descriptions").empty();
+            renderRequestFieldDescriptions();
             $("#insert-example").prop("hidden", bodyExample() === undefined);
+        }
+
+        function isForm(type) {
+            return type === "multipart/form-data" || type === "application/x-www-form-urlencoded";
+        }
+
+        function renderRequestFieldDescriptions() {
+            const panel = $("#request-field-descriptions");
+            if (panel.prop("hidden")) return;
+            if (!panel.children().length) {
+                const type = $("#body-type").val();
+                const schema = currentOperation.requestBody?.content?.[type]?.schema;
+                const editable = api.permitsBody(currentOperation.method) && (api.isJson(type) || isForm(api.baseMediaType(type)));
+                appendSchemaFields(panel, type, schema, editable);
+                if (!panel.children().length) $("<p>", { class: "field-help" }).text("暂无请求体字段说明。").appendTo(panel);
+            }
+            syncBodyEnumFields();
         }
 
         function bodyExample() {
@@ -444,9 +476,7 @@
         }
 
         function syncBodyEnumFields() {
-            const details = $("#request-field-descriptions");
-            if (!details.prop("open")) return;
-            const fields = details.find("[data-body-enum]");
+            const fields = $("#request-field-descriptions:not([hidden]) [data-body-enum]");
             if (!fields.length) return;
             let body;
             try {
@@ -603,27 +633,20 @@
             const headers = headersForOrigin(serverOrigin());
             $("#configure-global-header").toggleClass("is-configured", headers.length > 0);
             const defaults = new Map(headers.map(header => [header.name.toLowerCase(), header]));
-            const extra = $("#extra-header-fields");
-            extra.find("[data-global-header]").closest(".extra-row").remove();
-            for (const { name } of readRows(extra)) defaults.delete(name.trim().toLowerCase());
+            for (const { name } of readRows("#extra-header-fields")) defaults.delete(name.trim().toLowerCase());
             $("#header-fields .parameter-input").each(function () {
-                const key = this.dataset.parameterKey.slice("header:".length);
-                const header = defaults.get(key);
-                defaults.delete(key);
                 const input = $(this);
                 const initial = input.data("initialHeader");
                 if (!initial) return;
+                const header = defaults.get(this.dataset.parameterKey.slice("header:".length));
                 setParameterFieldValue(input, header?.value ?? initial.value);
                 if (initial.type) input.attr("type", header ? "text" : initial.type);
                 input.attr("data-global-header", header?.name ?? null);
             });
-            for (const header of defaults.values()) {
-                addRow(extra, "header", header, true).find(".row-value").attr("data-global-header", header.name);
-            }
         }
 
         function collectGlobalHeaders() {
-            const headers = $("#request-headers [data-global-header]").map(function () {
+            const headers = $("#header-fields [data-global-header]").map(function () {
                 return { name: this.dataset.globalHeader, value: this.value };
             }).get();
             return { origin: globalHeaders?.origin, headers };
@@ -658,9 +681,7 @@
 
         function readRows(container) {
             return $(container).children(".extra-row").map(function () {
-                const value = $(this).find(".row-value");
-                if (value.is("[data-global-header]")) return null;
-                return { name: $(this).find(".row-name").val(), value: value.val() };
+                return { name: $(this).find(".row-name").val(), value: $(this).find(".row-value").val() };
             }).get();
         }
 
@@ -801,63 +822,47 @@
             $("#request-error").text(message).prop("hidden", !message);
         }
 
-        function renderFieldDescriptions(target, groups, editJson = false) {
-            const details = $(target);
-            const list = details.children(".schema-field-groups").empty();
-            for (const { label, fields } of groups) {
-                if (!fields.length) continue;
-                const group = $("<section>", { class: "schema-field-group" }).appendTo(list);
-                if (label) $("<h3>", { class: "schema-field-label" }).text(label).appendTo(group);
-                const rows = $("<dl>").appendTo(group);
-                for (const field of fields) {
-                    const { path, description, allowedValues, jsonPath } = field;
-                    const descriptionCell = $("<dd>").text(description);
-                    if (allowedValues.length && editJson && jsonPath) {
-                        $("<div>", { class: "schema-field-groups", "data-body-enum": "" }).data("field", field).appendTo(descriptionCell);
-                    } else if (allowedValues.length) {
-                        $("<div>").text(`可选值 ${allowedValues.join("、")}`).appendTo(descriptionCell);
-                    }
-                    $("<div>", { class: "schema-field-row" }).append(
-                        $("<dt>").text(path), descriptionCell
-                    ).appendTo(rows);
-                }
+        function renderResponseFieldDescriptions() {
+            const panel = $("#response-field-descriptions");
+            if (panel.prop("hidden") || panel.children().length) return;
+            const schemas = api.responseBodySchemas(definition, currentOperation.responses, shownResponse?.status, shownResponse?.mediaType);
+            for (const { code, type, schema } of schemas) {
+                appendSchemaFields(panel, `${code} · ${type}`, schema);
             }
-            details.prop("hidden", !list.children().length).prop("open", false);
+            if (!panel.children().length) $("<p>", { class: "field-help" }).text("暂无响应字段说明。").appendTo(panel);
         }
 
-        function renderResponseFieldDescriptions(record) {
-            const schemas = api.responseBodySchemas(definition, currentOperation?.responses, record?.status, record?.mediaType);
-            const groups = schemas.map(({ code, type, schema }) => ({
-                label: `${code} · ${type}`,
-                fields: api.schemaFieldDescriptions(definition, schema)
-            }));
-            renderFieldDescriptions("#response-field-descriptions", groups);
+        function appendSchemaFields(panel, label, schema, editable = false) {
+            const fields = api.schemaFieldTree(definition, schema, editable);
+            if (!fields.length) return;
+            $("<section>", { class: "schema-field-group" }).append(
+                $("<h3>", { class: "schema-field-label" }).text(label),
+                schemaFieldList(fields, panel.is("#request-field-descriptions"))
+            ).appendTo(panel);
         }
 
-        function renderResponseDocs(operation) {
-            const list = $("#response-doc-list").empty();
-            const responses = Object.entries(operation.responses);
-            if (!responses.length) $("<p>", { class: "field-help" }).text("文档未声明响应。").appendTo(list);
-            for (const [code, schema] of responses) {
-                const response = api.resolveReference(definition, schema);
-                const detail = $("<details>", { class: "response-doc" }).appendTo(list);
-                $("<summary>").text(`${code}  ${response?.description || "响应"}`).appendTo(detail);
-                for (const [type, media] of Object.entries(response?.content || {})) {
-                    $("<code>", { class: "response-doc-media" }).text(type).appendTo(detail);
-                    if (media.schema) {
-                        const model = api.resolveReference(definition, media.schema);
-                        $("<pre>", { class: "schema-code" }).text(JSON.stringify(model, null, 2)).appendTo(detail);
-                    }
-                }
-                if (response?.headers) $("<p>", { class: "field-help mt-2" }).text(`响应头：${Object.keys(response.headers).join("、")}`).appendTo(detail);
-                if (response?.$ref) $("<code>", { class: "response-doc-media" }).text(response.$ref).appendTo(detail);
+        function schemaFieldList(fields, showRequired) {
+            const list = $("<ul>", { class: "schema-fields" });
+            for (const { name, type, required, description, allowedValues, editors = [], children } of fields) {
+                const item = $("<li>").appendTo(list);
+                const container = children.length ? $("<details>", { open: true }).appendTo(item) : item;
+                const row = $(children.length ? "<summary>" : "<div>", { class: "schema-field" }).appendTo(container);
+                $("<code>").text(name).appendTo(row);
+                if (showRequired && required) $("<span>", { class: "parameter-required", title: "required" }).text("必填").appendTo(row);
+                $("<span>", { class: "schema-field-type" }).text(type).appendTo(row);
+                if (description) $("<span>", { class: "schema-field-note" }).text(description).appendTo(row);
+                if (allowedValues.length) $("<span>", { class: "schema-field-note" }).text(`可选值 ${allowedValues.join("、")}`).appendTo(row);
+                for (const editor of editors) $("<div>", { "data-body-enum": "" }).data("field", editor).appendTo(container);
+                if (children.length) container.append(schemaFieldList(children, showRequired));
             }
+            return list;
         }
 
         function clearResponse(label = "等待发送请求") {
             shownResponse = undefined;
             $("#response-meta").text(label);
-            $("#response-status, #result-actions, #response-code, #response-note, #response-field-descriptions").prop("hidden", true);
+            $("#response-status, #result-actions, #response-code, #response-note").prop("hidden", true);
+            $("#response-field-descriptions").empty();
             $("#response-empty").prop("hidden", false);
             $("#response-header-list").empty();
             $("#response-headers-empty").prop("hidden", false);
@@ -882,9 +887,9 @@
 
         async function renderResponse(record) {
             clearResponse();
-            if (!record?.error || record.status) renderResponseFieldDescriptions(record);
-            if (!record) return;
             shownResponse = record;
+            renderResponseFieldDescriptions();
+            if (!record) return;
             const blob = record.responseBody;
             const statusLabel = record.status ? `${record.status}${record.statusText ? ` ${record.statusText}` : ""}` : record.error;
             const size = blob ? ` · ${formatSize(blob.size)}` : "";

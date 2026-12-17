@@ -176,44 +176,109 @@
     }
 
     function schemaFieldDescriptions(document, schema) {
+        return [...schemaFields(document, schema).values()]
+            .filter(field => (field.path && field.descriptions.size) || field.allowedValues.size)
+            .map(fieldDescription);
+    }
+
+    function fieldDescription({ path, descriptions, allowedValues, jsonPath }) {
+        return { path: path || "值", description: [...descriptions].join("\n"), allowedValues: [...allowedValues], jsonPath };
+    }
+
+    function schemaFieldTree(document, schema, editEnums = false) {
+        const root = schemaFields(document, schema).get("");
+        if (!root) return [];
+        return root.children.length && !root.allowedValues.size ? describeChildren(root) : [describe(root)];
+
+        function describeChildren(parent) {
+            return parent.children.map(child => describe(child, parent.requiredNames.has(child.name)));
+        }
+
+        function describe(field, required = false) {
+            const item = field.items && describe(field.items);
+            const types = [...field.types].map(type => type === "array" && item ? `array<${item.type}>` : type);
+            // Array items share their parent's row, but each enum retains its own JSON path.
+            const editors = item?.editors || [];
+            const allowedValues = item?.allowedValues || [];
+            if (editEnums && field.jsonPath && field.allowedValues.size) editors.unshift(fieldDescription(field));
+            else allowedValues.unshift(...field.allowedValues);
+            return {
+                name: field.name,
+                type: types.join(" | ") || "any",
+                ...(required && !field.readOnly && { required: true }),
+                description: [...field.descriptions, item?.description].filter(Boolean).join("\n"),
+                allowedValues,
+                ...(editors.length && { editors }),
+                children: [...describeChildren(field), ...(item?.children || [])]
+            };
+        }
+    }
+
+    function schemaFields(document, schema) {
         const fields = new Map();
         const references = new Set();
-        visit(schema, "", []);
-        return [...fields].map(([path, { descriptions, allowedValues, jsonPath }]) => ({
-            path: path || "值", description: [...descriptions].join("\n"), allowedValues: [...allowedValues], jsonPath
-        }));
+        visit(schema, "", [], null, "值");
+        return fields;
 
-        function visit(value, path, jsonPath) {
+        function visit(value, path, jsonPath, parent, name, requiredNames) {
             if (!value || typeof value !== "object") return;
             const model = resolveReference(document, value);
             const writablePath = model.readOnly ? null : jsonPath;
-            const description = typeof model.description === "string" ? model.description.trim() : "";
-            const values = enumValues(model);
-            if ((path && description) || values.length) {
-                if (!fields.has(path)) fields.set(path, { descriptions: new Set(), allowedValues: new Set(), jsonPath: writablePath });
-                const field = fields.get(path);
-                if (description) field.descriptions.add(description);
-                for (const value of values) field.allowedValues.add(JSON.stringify(value));
+            if (!fields.has(path)) {
+                const field = {
+                    name, path, jsonPath: writablePath, children: [],
+                    types: new Set(), descriptions: new Set(), allowedValues: new Set(), requiredNames: new Set()
+                };
+                fields.set(path, field);
+                if (name === null) parent.items = field;
+                else if (parent) parent.children.push(field);
             }
+            const field = fields.get(path);
+            requiredNames ??= field.requiredNames;
+            if (model.readOnly || parent?.readOnly) field.readOnly = true;
+            const description = typeof model.description === "string" ? model.description.trim() : "";
+            if (description) field.descriptions.add(description);
+            for (const item of enumValues(model)) field.allowedValues.add(JSON.stringify(item));
+            if (Array.isArray(model.required)) model.required.forEach(key => requiredNames.add(key));
+            for (const type of schemaTypes(model)) field.types.add(type);
 
             const ref = value.$ref;
             if (references.has(ref)) return;
             if (ref) references.add(ref);
             for (const [name, property] of Object.entries(model.properties || {})) {
-                const field = name && !/[.\[\]*]/.test(name) ? (path ? `${path}.${name}` : name) : `${path}[${JSON.stringify(name)}]`;
-                visit(property, field, writablePath && [...writablePath, name]);
+                const childPath = name && !/[.\[\]*]/.test(name) ? (path ? `${path}.${name}` : name) : `${path}[${JSON.stringify(name)}]`;
+                visit(property, childPath, writablePath && [...writablePath, name], field, name);
             }
             // null marks an array position to resolve from the current request body.
-            visit(model.items, `${path}[]`, writablePath && [...writablePath, null]);
-            visit(model.additionalProperties, path ? `${path}.*` : "*", null);
+            visit(model.items, `${path}[]`, writablePath && [...writablePath, null], field, null);
+            visit(model.additionalProperties, path ? `${path}.*` : "*", null, field, "*");
             if (Array.isArray(model.prefixItems)) {
-                model.prefixItems.forEach((item, index) => visit(item, `${path}[${index}]`, writablePath && [...writablePath, index]));
+                model.prefixItems.forEach((item, index) => visit(item, `${path}[${index}]`, writablePath && [...writablePath, index], field, `[${index}]`));
             }
-            for (const keyword of ["allOf", "oneOf", "anyOf"]) {
-                if (Array.isArray(model[keyword])) model[keyword].forEach(variant => visit(variant, path, writablePath));
+            if (Array.isArray(model.allOf)) {
+                for (const variant of model.allOf) visit(variant, path, writablePath, parent, name, requiredNames);
+            }
+            // Only names required by every alternative are unconditionally required.
+            for (const alternatives of [model.oneOf, model.anyOf]) {
+                if (!Array.isArray(alternatives) || !alternatives.length) continue;
+                const branches = alternatives.map(variant => {
+                    const names = new Set();
+                    visit(variant, path, writablePath, parent, name, names);
+                    return names;
+                });
+                for (const key of branches[0]) {
+                    if (branches.every(names => names.has(key))) requiredNames.add(key);
+                }
             }
             if (ref) references.delete(ref);
         }
+    }
+
+    function schemaTypes(model) {
+        const inferred = model.items || model.prefixItems ? "array" : model.properties || model.additionalProperties ? "object" : undefined;
+        const types = [model.type ?? inferred].flat().filter(Boolean);
+        if (model.nullable) types.push("null");
+        return types.map(type => model.format && type !== "null" ? `${type} (${model.format})` : type);
     }
 
     function updateJsonValue(text, path, jsonValue) {
@@ -411,8 +476,9 @@
         for (const { name, value } of draft.headers) {
             if (name.trim()) headers.set(name.trim(), value);
         }
+        const declaredNames = new Set(headerParameters.map(parameter => parameter.name.toLowerCase()));
         const inherited = globalHeaders?.origin === url.origin
-            ? globalHeaders.headers.filter(({ name }) => !headers.has(name)) : [];
+            ? globalHeaders.headers.filter(({ name }) => declaredNames.has(name.toLowerCase()) && !headers.has(name)) : [];
         for (const { name, value } of inherited) headers.set(name, value);
         for (const parameter of headerParameters) {
             if (parameter.required && !hasParameterValue(parameter, headers.get(parameter.name))) {
@@ -509,7 +575,7 @@
 
     window.WebMindOpenApi = {
         resolveReference, operationList, groupOperations, exampleValue, schemaExample, schemaDefaults, schemaFieldDescriptions,
-        responseBodySchemas, enumValues, updateJsonValue, hasParameterValue,
+        schemaFieldTree, responseBodySchemas, responseFields: schemaFieldTree, enumValues, updateJsonValue, hasParameterValue,
         projectUrl, buildRequest,
         baseMediaType, isJson, permitsBody, credentialsFor, historySnapshot
     };
