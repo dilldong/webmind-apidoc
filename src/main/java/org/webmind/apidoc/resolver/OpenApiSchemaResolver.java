@@ -1,29 +1,48 @@
 package org.webmind.apidoc.resolver;
 
+import com.fasterxml.jackson.databind.introspect.Annotated;
+import com.fasterxml.jackson.databind.introspect.BeanPropertyDefinition;
 import io.swagger.v3.core.converter.AnnotatedType;
 import io.swagger.v3.core.converter.ModelConverters;
 import io.swagger.v3.core.converter.ResolvedSchema;
+import io.swagger.v3.core.jackson.ModelResolver;
 import io.swagger.v3.core.util.AnnotationsUtils;
+import io.swagger.v3.core.util.Json31;
 import io.swagger.v3.oas.models.Components;
 import io.swagger.v3.oas.models.media.JsonSchema;
 import io.swagger.v3.oas.models.media.Schema;
+import jakarta.xml.bind.annotation.XmlAccessorType;
 
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Type;
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Resolves Java types and Swagger schema annotations using native OpenAPI 3.1 rules.
  * Referenced models belong to the supplied document, never to a global schema cache.
  *
- * @author: Marcus
- * @date: 2026/11/10
- * @version: 1.0
+ * @author Marcus
+ * @date 2026/11/10
+ * @version 1.0
  */
 public class OpenApiSchemaResolver {
 
     private final ModelConverters converters = new ModelConverters(true);
+
+    public OpenApiSchemaResolver() {
+        converters.addConverter(new ModelResolver(Json31.mapper()) {
+            @Override
+            protected boolean ignore(Annotated member,
+                                     XmlAccessorType access,
+                                     String name,
+                                     Set<String> ignored,
+                                     BeanPropertyDefinition property) {
+                return isComputedBoolean(property) || super.ignore(member, access, name, ignored, property);
+            }
+        }.openapi31(true));
+    }
 
     /**
      * @return an inline schema or a component reference; {@code null} for void
@@ -137,4 +156,18 @@ public class OpenApiSchemaResolver {
             });
         }
     }
+
+    // 过滤 isXxx 方法的字段
+    private static boolean isComputedBoolean(BeanPropertyDefinition property) {
+        if (property == null || property.hasField() || !property.hasGetter())
+            return false;
+
+        var getter = property.getGetter();
+        String name = getter.getName();
+        Class<?> type = getter.getRawType();
+
+        return (type == boolean.class || type == Boolean.class)
+                && name.startsWith("is") && name.length() > 2 && Character.isUpperCase(name.charAt(2));
+    }
+
 }

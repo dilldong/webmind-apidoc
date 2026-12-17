@@ -5,6 +5,7 @@ import io.swagger.v3.core.util.Json31;
 import io.swagger.v3.oas.models.Components;
 import io.swagger.v3.oas.models.media.Schema;
 import org.junit.jupiter.api.Test;
+import org.mind.framework.http.Response;
 
 import java.lang.reflect.Type;
 import java.math.BigDecimal;
@@ -49,6 +50,16 @@ class OpenApiSchemaResolverTest {
         assertEquals("Display name", user.path("properties").path("name").path("description").asText());
         assertEquals("name", user.path("required").get(0).asText());
         assertFalse(user.path("properties").has("secret"));
+    }
+
+    @Test
+    void omitsComputedBooleanGettersButKeepsDeclaredFlagsAndRegularGetters() throws Exception {
+        Components components = new Components();
+        Schema<?> response = component(resolver.resolve(fieldType("flagsResponse"), components), components);
+        assertFalse(response.getProperties().containsKey("successful"));
+
+        Schema<?> flags = component(response.getProperties().get("result"), components);
+        assertEquals(Set.of("enabled", "label"), flags.getProperties().keySet());
     }
 
     @Test
@@ -192,6 +203,22 @@ class OpenApiSchemaResolverTest {
         public T data;
     }
 
+    public static class Flags {
+        private boolean enabled;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public Boolean isDisabled() {
+            return !enabled;
+        }
+
+        public String getLabel() {
+            return enabled ? "on" : "off";
+        }
+    }
+
     public static class Node {
         public Node next;
     }
@@ -218,6 +245,7 @@ class OpenApiSchemaResolverTest {
         List<User> users;
         Map<String, User> usersByName;
         Envelope<List<User>> response;
+        Response<Flags> flagsResponse;
 
         @io.swagger.v3.oas.annotations.media.Schema(description = "First use")
         User firstUser;

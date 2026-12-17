@@ -22,7 +22,7 @@
         </div>
         <div class="topbar-actions">
             <button type="button" id="configure-global-header" class="topbar-link global-header-button" aria-haspopup="dialog">全局请求头</button>
-            <span id="spec-version" class="spec-version" hidden></span>
+            <button type="button" id="spec-version" class="topbar-link" title="在新标签页打开 OpenAPI JSON" hidden></button>
         </div>
     </div>
 </header>
@@ -45,7 +45,7 @@
         </section>
         <section id="nav-history" class="navigation-pane" aria-label="请求历史列表" hidden>
             <div class="history-toolbar">
-                <p>保存在当前浏览器</p>
+                <p>已保存在当前浏览器</p>
                 <button type="button" id="clear-history" class="text-button" disabled>清空</button>
             </div>
             <div id="history-list" class="navigation-list"></div>
@@ -82,29 +82,38 @@
                             </div>
                             <div class="flex flex-wrap items-center gap-2">
                                 <button type="button" class="button secondary-button" id="cancel-request" hidden>取消</button>
+                                <button type="button" class="button secondary-button icon-button" id="choose-request-history"
+                                        aria-label="选择历史" title="选择历史" aria-haspopup="dialog" aria-controls="request-history-dialog">
+                                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                                        <path d="M3 12a9 9 0 1 1 2.64 6.36M3 7v5h5m4-4v4l3 2"/>
+                                    </svg>
+                                </button>
                                 <button type="submit" class="button primary-button" id="send-request">发送请求</button>
                             </div>
                         </div>
+                        <p id="request-error" class="error-message" role="alert" hidden></p>
                         <div class="request-target">
                             <label class="field-label" for="server-select">服务地址</label>
                             <select id="server-select" class="field"></select>
                             <code id="request-url" class="request-url" aria-label="请求 URL"></code>
                         </div>
                         <div class="panel-tabs" aria-label="请求配置">
-                            <button type="button" class="panel-tab is-active" data-request-tab="parameters" aria-pressed="true">参数</button>
-                            <button type="button" class="panel-tab" data-request-tab="headers" aria-pressed="false">请求头</button>
+                            <button type="button" class="panel-tab is-active" data-request-tab="headers" aria-pressed="true">请求头</button>
+                            <button type="button" class="panel-tab" data-request-tab="parameters" aria-pressed="false">参数</button>
                             <button type="button" class="panel-tab" data-request-tab="body" aria-pressed="false">请求体</button>
+                            <button type="button" class="panel-tab" data-request-tab="field-descriptions" aria-pressed="false">请求体字段说明</button>
                         </div>
-                        <div id="request-parameters" class="panel-body">
-                            <div id="parameter-fields"></div>
-                            <div id="query-fields"></div>
-                            <button type="button" id="add-query" class="text-button add-field">添加查询参数</button>
-                        </div>
-                        <div id="request-headers" class="panel-body" hidden>
+                        <div id="request-headers" class="panel-body">
                             <div id="header-fields"></div>
                             <div id="extra-header-fields"></div>
                             <button type="button" id="add-header" class="text-button add-field">添加请求头</button>
                             <p id="cookie-notice" class="field-help mt-3" hidden></p>
+                        </div>
+                        <div id="request-parameters" class="panel-body" hidden>
+                            <div id="parameter-fields"></div>
+                            <div id="query-fields"></div>
+                            <button type="button" id="add-query" class="text-button add-field">添加查询参数</button>
                         </div>
                         <div id="request-body" class="panel-body" hidden>
                             <p id="body-unavailable" class="field-help" hidden>当前方法不支持浏览器请求体。</p>
@@ -116,17 +125,9 @@
                                 <label class="field-label mt-4" for="body-input" id="body-label">请求体</label>
                                 <textarea id="body-input" class="field body-editor" rows="9" spellcheck="false"></textarea>
                                 <p id="body-help" class="field-help mt-2" hidden></p>
-                                <details id="request-field-descriptions" class="schema-detail" hidden>
-                                    <summary>请求字段说明</summary>
-                                    <div class="schema-field-groups"></div>
-                                </details>
-                                <details id="body-schema" class="schema-detail" hidden>
-                                    <summary>查看请求模型</summary>
-                                    <pre id="body-schema-code" class="schema-code"></pre>
-                                </details>
                             </div>
                         </div>
-                        <p id="request-error" class="error-message" role="alert" hidden></p>
+                        <div id="request-field-descriptions" class="panel-body" hidden></div>
                     </form>
                 </section>
 
@@ -140,8 +141,8 @@
                     </div>
                     <div class="panel-tabs" aria-label="响应查看">
                         <button type="button" class="panel-tab is-active" data-response-tab="content" aria-pressed="true">响应体</button>
+                        <button type="button" class="panel-tab" data-response-tab="field-descriptions" aria-pressed="false">响应字段说明</button>
                         <button type="button" class="panel-tab" data-response-tab="headers" aria-pressed="false">响应头</button>
-                        <button type="button" class="panel-tab" data-response-tab="docs" aria-pressed="false">响应文档</button>
                     </div>
                     <div id="response-content" class="response-content">
                         <div class="result-toolbar" id="result-actions" hidden>
@@ -152,23 +153,43 @@
                         <p id="response-empty" class="response-empty">发送请求后，响应内容会显示在这里。</p>
                         <pre id="response-code" class="response-code" tabindex="0" hidden></pre>
                         <p id="response-note" class="response-note" hidden></p>
-                        <details id="response-field-descriptions" class="schema-detail" hidden>
-                            <summary>响应字段说明</summary>
-                            <div class="schema-field-groups"></div>
-                        </details>
                     </div>
+                    <div id="response-field-descriptions" class="panel-body" hidden></div>
                     <div id="response-headers" class="panel-body" hidden>
                         <dl id="response-header-list" class="response-header-list"></dl>
                         <p id="response-headers-empty" class="field-help">暂无可读取的响应头。</p>
-                    </div>
-                    <div id="response-docs" class="panel-body" hidden>
-                        <div id="response-doc-list"></div>
                     </div>
                 </section>
             </div>
         </div>
     </main>
 </div>
+
+<dialog id="request-history-dialog" class="settings-dialog request-history-dialog"
+        aria-labelledby="request-history-heading" aria-describedby="request-history-description">
+    <form method="dialog" class="settings-form">
+        <header class="request-history-header">
+            <div>
+                <h2 id="request-history-heading" class="card-title">最近请求</h2>
+                <p id="request-history-description" class="card-subtitle">
+                    展示最近10条记录，更多请前往<button type="button" class="text-button" id="view-all-request-history"
+                                                aria-controls="nav-history">全部请求历史</button>
+                </p>
+            </div>
+            <button type="submit" class="button secondary-button icon-button" aria-label="关闭请求历史" title="关闭" autofocus>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" aria-hidden="true" focusable="false">
+                    <path d="M6 6l12 12M18 6 6 18"/>
+                </svg>
+            </button>
+        </header>
+        <ol id="request-history-list" class="request-history-list" hidden></ol>
+        <p id="request-history-status" class="field-help" role="status"></p>
+        <footer class="settings-actions">
+            <button type="submit" class="button secondary-button">关闭</button>
+        </footer>
+    </form>
+</dialog>
 
 <dialog id="global-header-dialog" class="settings-dialog" aria-labelledby="global-header-heading">
     <form id="global-header-form" class="settings-form" novalidate>
@@ -181,7 +202,7 @@
             <div id="global-header-fields"></div>
             <button type="button" id="add-global-header" class="text-button add-field">添加请求头</button>
         </div>
-        <p class="field-help">配置保存在当前浏览器，重新打开后可继续使用。同名请求头可在单次请求中覆盖。</p>
+        <p class="field-help">配置保存在当前浏览器。仅自动填充接口已声明的同名请求头，可在单次请求中覆盖。</p>
         <p id="global-header-error" class="settings-error" role="alert" hidden></p>
         <footer class="settings-actions">
             <button type="button" id="clear-global-header" class="text-button mr-auto" hidden>清除配置</button>

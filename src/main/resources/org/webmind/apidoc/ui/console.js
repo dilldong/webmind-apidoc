@@ -4,6 +4,7 @@
     const defaultMediaTypes = ["application/json", "application/x-www-form-urlencoded", "multipart/form-data", "text/plain", "application/xml"];
     const untaggedLabel = "未分组";
     const responsePreviewSize = 256 * 1024;
+    const valueHistoryFields = "input.parameter-input, #query-fields .row-value, #extra-header-fields .row-value, #body-input";
     const dateFormat = new Intl.DateTimeFormat("zh-CN", {
         month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false
     });
@@ -13,8 +14,16 @@
         const scope = specUrl.pathname;
         const groupStates = new Map();
         const searchGroupStates = new Map();
+        const requestDrafts = new Map();
+        const unsavedResponses = new Map();
         const globalHeaderKey = `webmind-apidoc:global-header:${scope}`;
         const globalHeaderDialog = $("#global-header-dialog")[0];
+        const requestHistoryDialog = $("#request-history-dialog")[0];
+        const valueHistoryOptions = $("<div>", { class: "value-history-options" });
+        const valueHistory = $("<div>", { class: "value-history", role: "group", "aria-labelledby": "value-history-heading" }).append(
+            $("<p>", { id: "value-history-heading", class: "value-history-heading" }).text("最近历史记录"),
+            valueHistoryOptions
+        );
         let globalHeaders = readGlobalHeaders();
         let definition = {};
         let credentials = api.credentialsFor(definition);
@@ -25,19 +34,60 @@
         let records = [];
         let controller;
         let selection = 0;
+        let restoreLatestBody = false;
         let toastTimer;
+        let valueHistoryRequest;
 
         $("#retry-load").on("click", loadDocument);
+        $("#spec-version").on("click", () => window.open(specUrl.href, "_blank", "noopener,noreferrer"));
         $("#endpoint-search").on("input", () => {
             searchGroupStates.clear();
             renderOperations();
         });
         $("[data-endpoint-groups]").on("click", function () { setEndpointGroups(this.dataset.endpointGroups === "expand"); });
         $("[data-navigation]").on("click", function () { switchNavigation($(this).data("navigation")); });
-        $("[data-request-tab]").on("click", function () { switchPanel("request", $(this).data("request-tab")); });
-        $("[data-response-tab]").on("click", function () { switchPanel("response", $(this).data("response-tab")); });
-        $("#request-form").on("input change", ".field", refreshUrl);
-        $("#request-form").on("submit", sendRequest);
+        $("[data-request-tab]").on("click", function () {
+            switchPanel("request", this.dataset.requestTab);
+            renderRequestFieldDescriptions();
+        });
+        $("[data-response-tab]").on("click", function () {
+            switchPanel("response", this.dataset.responseTab);
+            renderResponseFieldDescriptions();
+        });
+        $("#request-form")
+            .on("input change", ".field", refreshUrl)
+            .on("submit", sendRequest)
+            .on("focusin input", valueHistoryFields, function () { showValueHistory(this); })
+            .on("focusout", valueHistoryFields, function (event) {
+                if (valueHistoryRequest?.input === this && !valueHistory[0].contains(event.relatedTarget)) hideValueHistory();
+            })
+            .on("keydown", valueHistoryFields, function (event) {
+                if (valueHistoryRequest?.input !== this) return;
+                if (event.key === "Escape") hideValueHistory();
+                if (event.key === "ArrowDown" && valueHistoryOptions.children().length) {
+                    event.preventDefault();
+                    valueHistoryOptions.children().first().trigger("focus");
+                }
+            });
+        valueHistory.on("mousedown", "button", event => event.preventDefault());
+        valueHistory.on("focusout", function (event) {
+            if (!this.contains(event.relatedTarget) && event.relatedTarget !== valueHistoryRequest?.input) hideValueHistory();
+        });
+        valueHistory.on("keydown", "button", function (event) {
+            if (event.key === "Escape") {
+                valueHistoryRequest?.input.focus();
+                hideValueHistory();
+            } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                (event.key === "ArrowDown" ? $(this).next() : $(this).prev()).trigger("focus");
+            }
+        });
+        $("#choose-request-history").on("click", openRequestHistory);
+        $("#view-all-request-history").on("click", () => {
+            requestHistoryDialog.close();
+            switchNavigation("history");
+            $('[data-navigation="history"]').trigger("focus");
+        });
         $("#server-select").on("change", fillGlobalHeaders);
         $("#configure-global-header").on("click", editGlobalHeaders);
         $("#global-header-form").on("submit", saveGlobalHeaders);
@@ -48,7 +98,15 @@
         $("#cancel-request").on("click", () => controller?.abort());
         $("#add-query").on("click", () => addRow($("#query-fields"), "query"));
         $("#add-header").on("click", () => addRow($("#extra-header-fields"), "header"));
-        $("#body-type").on("change", updateBodyHint);
+        $("#body-type").on("change", () => {
+            restoreLatestBody = false;
+            fillBodyDefaults();
+            updateBodyHint();
+        });
+        $("#body-input").on("input", () => {
+            restoreLatestBody = false;
+            syncBodyEnumFields();
+        });
         $("#insert-example").on("click", insertBodyExample);
         $("#copy-response").on("click", copyResponse);
         $("#download-response").on("click", downloadResponse);
@@ -141,9 +199,13 @@
         }
 
         function selectOperation(operation, record) {
-            selection++;
+            hideValueHistory();
+            rememberRequestDraft();
+            const revision = ++selection;
             currentOperation = operation;
             selectedRecord = record;
+            const draft = record ? record.draft : requestDrafts.get(operation.key);
+            restoreLatestBody = !record && (draft?.restoreLatestBody ?? !draft);
             $("#operation-workspace").prop("hidden", false);
             $("#load-state").prop("hidden", true);
             $("#operation-method").attr("data-method", operation.method).text(operation.method);
@@ -152,12 +214,12 @@
             $("#operation-description").text(operation.description || "").prop("hidden", !operation.description);
             $("#restore-notice").text(operation.archived ? "该接口已从文档移除，可查看这次请求的记录。" : "已回填历史请求。认证参数需重新输入。")
                 .prop("hidden", !record);
-            renderRequest(operation, record?.draft);
-            renderResponseDocs(operation);
+            renderRequest(operation, draft);
             renderOperations();
             renderHistory();
             switchPanel("response", "content");
             renderResponse(record);
+            if (!record) loadLatestResponse(operation, revision);
             updateSendButton();
         }
 
@@ -185,6 +247,13 @@
             $("#query-fields, #extra-header-fields").empty();
             (draft?.query || []).forEach(row => addRow($("#query-fields"), "query", row));
             (draft?.headers || []).forEach(row => addRow($("#extra-header-fields"), "header", row));
+            renderRequestBody(operation, draft);
+            setRequestError("");
+            fillGlobalHeaders();
+            refreshUrl();
+        }
+
+        function renderRequestBody(operation, draft) {
             const documentedMedia = Object.keys(operation.requestBody?.content || {});
             const mediaTypes = documentedMedia.length ? documentedMedia : [...defaultMediaTypes];
             if (draft?.mediaType && !mediaTypes.includes(draft.mediaType)) mediaTypes.push(draft.mediaType);
@@ -195,11 +264,10 @@
             $("#body-fields").prop("hidden", !permitsBody);
             $("#body-unavailable").prop("hidden", permitsBody);
             $("#body-label").text(operation.requestBody?.required ? "请求体（必填）" : "请求体");
-            $("#body-input").val(draft?.body || "");
+            const body = $("#body-input").val(draft?.body ?? "").removeData("initialBody");
+            if (draft?.initialBody !== undefined) body.data("initialBody", draft.initialBody);
+            if (!draft) fillBodyDefaults();
             updateBodyHint();
-            setRequestError("");
-            fillGlobalHeaders();
-            refreshUrl();
         }
 
         function createParameterGroup(container, title, parameters, draft, append = false) {
@@ -208,29 +276,85 @@
             const group = $("<div>", { class: "field-group" }).appendTo(container);
             $("<h3>", { class: "field-label" }).text(title).appendTo(group);
             for (const parameter of parameters) {
-                const privateValue = isPrivateParameter(parameter);
-                const row = $("<label>", { class: "parameter-row" }).appendTo(group);
-                const info = $("<span>").appendTo(row);
+                const row = $("<div>", { class: "parameter-row" }).appendTo(group);
+                const id = `parameter-${encodeURIComponent(parameter.key)}`;
+                const info = $("<label>", { for: id }).appendTo(row);
                 $("<span>", { class: "parameter-name" }).text(parameter.name).appendTo(info);
                 const details = $("<span>", { class: "parameter-meta" }).appendTo(info);
                 $("<span>").text(parameter.type || parameter.contentType || "string").appendTo(details);
                 if (parameter.required) $("<span>", { class: "parameter-required" }).text("必填").appendTo(details);
                 if (parameter.description) $("<span>", { class: "parameter-description block" }).text(parameter.description).appendTo(info);
-                const example = privateValue ? undefined : api.exampleValue(definition, parameter) ?? parameter.schema?.default;
-                const jsonValue = api.isJson(parameter.contentType);
-                const inputExample = jsonValue ? JSON.stringify(example) ?? "" : formatValue(example);
-                const fallback = jsonValue ? "输入 JSON 值" : parameter.type === "array" ? "逗号分隔或 JSON 数组"
-                    : parameter.type === "object" ? "JSON 对象" : "输入值";
-                const input = $("<input>", {
-                    class: "field parameter-input", type: privateValue ? "password" : "text",
-                    autocomplete: "off", "data-parameter-key": parameter.key, "aria-label": parameter.name,
-                    "aria-required": parameter.required, placeholder: example === undefined ? fallback : inputExample
-                }).val(draft ? (draft.parameters[parameter.key] || "") : inputExample).appendTo(row);
-                if (parameter.in === "header" && !draft?.parameters[parameter.key]) {
-                    input.data("initialHeader", { value: input.val(), type: input.attr("type") })
-                        .one("input", () => input.removeData("initialHeader").removeAttr("data-global-header"));
+                const itemValues = api.enumValues(api.resolveReference(definition, parameter.schema?.items));
+                if (itemValues.length) $("<span>", { class: "parameter-description block" })
+                    .text(`每项可选值 ${itemValues.map(value => JSON.stringify(value)).join("、")}`).appendTo(info);
+                const input = createParameterField(parameter, draft).attr("id", id);
+                const refresh = parameter.in === "header" && headerRefreshButton(input, parameter.name);
+                if (refresh) {
+                    $("<div>", { class: "flex min-w-0 items-center gap-2" })
+                        .append(input.addClass("min-w-0"), refresh)
+                        .appendTo(row);
+                } else {
+                    input.appendTo(row);
                 }
             }
+        }
+
+        function createParameterField(parameter, draft) {
+            const privateValue = isPrivateParameter(parameter);
+            const defaultValue = api.schemaDefaults(definition, parameter.schema);
+            const example = privateValue ? undefined : api.exampleValue(definition, parameter)
+                ?? api.exampleValue(definition, parameter.content?.[parameter.contentType]);
+            const initial = parameterText(parameter, defaultValue === undefined ? example : defaultValue);
+            const restored = draft?.parameters[parameter.key];
+            const attributes = {
+                class: "field parameter-input", "data-parameter-key": parameter.key,
+                "aria-label": parameter.name, "aria-required": parameter.required
+            };
+            const choices = privateValue ? [] : api.enumValues(parameter.schema);
+            let input;
+            if (choices.length) {
+                input = $("<select>", attributes).append($("<option>", { value: "" }).text("请选择"));
+                const values = new Set(choices.map(value => parameterText(parameter, value)));
+                for (const value of values) $("<option>", { value }).text(value === "" ? "空字符串" : value).appendTo(input);
+            } else {
+                const placeholder = api.isJson(parameter.contentType) ? "输入 JSON 值" : parameter.type === "array" ? "逗号分隔或 JSON 数组"
+                    : parameter.type === "object" ? "JSON 对象" : "输入值";
+                input = $("<input>", {
+                    ...attributes, type: usesPasswordInput(parameter) ? "password" : "text",
+                    autocomplete: "off", placeholder: initial ?? placeholder
+                });
+            }
+            const value = draft ? restored : initial;
+            setParameterFieldValue(input, value);
+            const initialHeaders = draft?.initialHeaders;
+            const inheritsHeader = initialHeaders?.has(parameter.key) ?? !api.hasParameterValue(parameter, restored);
+            if (parameter.in === "header" && inheritsHeader) {
+                const initialValue = initialHeaders ? initialHeaders.get(parameter.key) : value;
+                input.data("initialHeader", { value: initialValue, type: input.attr("type") })
+                    .one("input change", () => input.removeData("initialHeader").removeAttr("data-global-header"));
+            }
+            return input;
+        }
+
+        function parameterText(parameter, value) {
+            if (value === undefined) return undefined;
+            return api.isJson(parameter.contentType) || typeof value === "object" ? JSON.stringify(value) : String(value);
+        }
+
+        function setParameterFieldValue(input, value) {
+            if (!input.is("select")) {
+                input.val(value ?? "");
+                return;
+            }
+            const select = input[0];
+            input.children("[data-filled-option]").remove();
+            const match = Array.from(select.options).findIndex((option, index) => index > 0 && option.value === value);
+            if (match >= 0 || !value?.trim()) {
+                select.selectedIndex = Math.max(match, 0);
+                return;
+            }
+            $("<option>", { value, "data-filled-option": "" }).text(value).appendTo(input);
+            select.selectedIndex = select.options.length - 1;
         }
 
         function isPrivateParameter(parameter) {
@@ -238,39 +362,91 @@
                 : parameter.in === "query" && credentials.query.has(parameter.name);
         }
 
+        function usesPasswordInput(parameter) {
+            const authorization = parameter.in === "header" && parameter.name.toLowerCase() === "authorization";
+            return !authorization && isPrivateParameter(parameter);
+        }
+
+        function compactUuid() {
+            if (crypto.randomUUID) return crypto.randomUUID().replaceAll("-", "");
+
+            // HTTP deployments may only expose getRandomValues. Set the UUID v4 version and variant bits.
+            const bytes = crypto.getRandomValues(new Uint8Array(16));
+            bytes[6] = (bytes[6] & 0x0f) | 0x40;
+            bytes[8] = (bytes[8] & 0x3f) | 0x80;
+            return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+        }
+
+        function headerRefreshButton(input, name) {
+            const isId = /^(?:x-)?(?:request|trace)-id$/i.test(name);
+            if (!isId && !/timestamp/i.test(name)) return;
+
+            return $("<button>", {
+                type: "button", class: "button secondary-button",
+                title: isId ? "生成不带连字符的 UUID" : "填入当前毫秒时间戳",
+                "aria-label": `刷新 ${name} ${isId ? "UUID" : "时间戳"}`
+            }).text("刷新").on("click", () => {
+                setParameterFieldValue(input, isId ? compactUuid() : String(Date.now()));
+                input.trigger("input");
+            });
+        }
+
         function addRow(container, kind, values, plainText = false) {
             const label = kind === "query" ? "查询参数" : "请求头";
             const row = $("<div>", { class: "extra-row" }).appendTo(container);
             const name = $("<input>", { class: "field row-name", "aria-label": `${label}名称`, placeholder: "名称", autocomplete: "off" })
                 .val(values?.name || "").appendTo(row);
+            const requestHeader = kind === "header" && container.is("#extra-header-fields");
+            const valueGroup = requestHeader ? $("<div>", { class: "flex min-w-0 items-center gap-2" }).appendTo(row) : row;
             const value = $("<input>", { class: "field row-value", "aria-label": `${label}值`, placeholder: "值", autocomplete: "off" })
-                .val(values?.value || "").appendTo(row);
+                .val(values?.value || "").appendTo(valueGroup);
+            if (requestHeader) {
+                value.addClass("min-w-0");
+                const updateRefresh = () => {
+                    valueGroup.children("button").remove();
+                    headerRefreshButton(value, name.val().trim())?.appendTo(valueGroup);
+                };
+                name.on("input", updateRefresh);
+                updateRefresh();
+            }
             if (!plainText) {
-                const markPrivate = () => value.attr("type", isPrivateParameter({ in: kind, name: name.val().trim() }) ? "password" : "text");
+                const markPrivate = () => value.attr("type", usesPasswordInput({ in: kind, name: name.val().trim() }) ? "password" : "text");
                 name.on("input", markPrivate);
                 markPrivate();
             }
-            name.add(value).on("input", () => value.removeAttr("data-global-header"));
             $("<button>", { type: "button", class: "row-remove", title: `移除${label}`, "aria-label": `移除${label}` })
                 .text("×").on("click", () => { row.remove(); refreshUrl(); }).appendTo(row);
             if (!values) name.trigger("focus");
-            return row;
         }
 
         function updateBodyHint() {
             if (!currentOperation) return;
-            const type = $("#body-type").val();
-            const media = currentOperation.requestBody?.content?.[type];
-            const schema = api.resolveReference(definition, media?.schema);
-            const form = type === "multipart/form-data" || type === "application/x-www-form-urlencoded";
+            const type = api.baseMediaType($("#body-type").val());
+            const form = isForm(type);
             $("#body-input").attr("placeholder", form ? '{ "name": "value" }' : api.isJson(type) ? '{ "key": "value" }' : "输入请求体");
             const help = type === "multipart/form-data" ? "用 JSON 对象编辑表单字段。此处支持文本字段。"
                 : form ? "用 JSON 对象编辑表单字段，发送时会转换为 URL 编码。" : currentOperation.requestBody?.description || "";
             $("#body-help").text(help).prop("hidden", !help);
-            renderFieldDescriptions("#request-field-descriptions", [{ fields: api.schemaFieldDescriptions(definition, media?.schema) }]);
-            $("#body-schema-code").text(schema ? JSON.stringify(schema, null, 2) : "");
-            $("#body-schema").prop("hidden", !schema).prop("open", false);
+            $("#request-field-descriptions").empty();
+            renderRequestFieldDescriptions();
             $("#insert-example").prop("hidden", bodyExample() === undefined);
+        }
+
+        function isForm(type) {
+            return type === "multipart/form-data" || type === "application/x-www-form-urlencoded";
+        }
+
+        function renderRequestFieldDescriptions() {
+            const panel = $("#request-field-descriptions");
+            if (panel.prop("hidden")) return;
+            if (!panel.children().length) {
+                const type = $("#body-type").val();
+                const schema = currentOperation.requestBody?.content?.[type]?.schema;
+                const editable = api.permitsBody(currentOperation.method) && (api.isJson(type) || isForm(api.baseMediaType(type)));
+                appendSchemaFields(panel, type, schema, editable);
+                if (!panel.children().length) $("<p>", { class: "field-help" }).text("暂无请求体字段说明。").appendTo(panel);
+            }
+            syncBodyEnumFields();
         }
 
         function bodyExample() {
@@ -281,13 +457,82 @@
         function insertBodyExample() {
             const value = bodyExample();
             if (value === undefined) return;
-            const type = $("#body-type").val();
-            $("#body-input").val(api.isJson(type) || typeof value === "object" ? JSON.stringify(value, null, 2) : String(value));
+            $("#body-input").val(formatBodyValue(value, $("#body-type").val())).trigger("input");
         }
 
-        function formatValue(value) {
+        function fillBodyDefaults() {
+            if (!currentOperation) return;
+            const body = $("#body-input");
+            if (body.val() && body.val() !== body.data("initialBody")) return;
+            const type = $("#body-type").val();
+            const schema = currentOperation.requestBody?.content?.[type]?.schema;
+            const initial = formatBodyValue(api.schemaDefaults(definition, schema), type);
+            body.val(initial).data("initialBody", initial);
+        }
+
+        function formatBodyValue(value, type) {
             if (value === undefined) return "";
-            return typeof value === "object" ? JSON.stringify(value) : String(value);
+            return api.isJson(type) || typeof value === "object" ? JSON.stringify(value, null, 2) : String(value);
+        }
+
+        function syncBodyEnumFields() {
+            const fields = $("#request-field-descriptions:not([hidden]) [data-body-enum]");
+            if (!fields.length) return;
+            let body;
+            try {
+                body = JSON.parse($("#body-input").val());
+            } catch {
+                // The editor can contain incomplete JSON while the user is typing.
+            }
+            fields.each(function () {
+                const group = $(this);
+                const field = group.data("field");
+                const targets = bodyEnumTargets(body, field.jsonPath);
+                const paths = JSON.stringify(targets.map(target => target.path));
+                if (group.data("paths") !== paths) {
+                    group.empty().data("paths", paths);
+                    for (const target of targets) createBodyEnumSelect(group, field, target.path);
+                }
+                group.find("select").each(function (index) {
+                    const value = JSON.stringify(targets[index].value);
+                    this.value = field.allowedValues.includes(value) ? value : "";
+                });
+            });
+        }
+
+        function bodyEnumTargets(body, path) {
+            if (!path.length) return [{ path: [], value: body }];
+            const [segment, ...rest] = path;
+            const keys = segment === null
+                ? (Array.isArray(body) && body.length ? body.map((value, index) => index) : [0])
+                : [segment];
+            return keys.flatMap(key => {
+                const child = body && typeof body === "object" && Object.hasOwn(body, key) ? body[key] : undefined;
+                return bodyEnumTargets(child, rest).map(target => ({ path: [key, ...target.path], value: target.value }));
+            });
+        }
+
+        function createBodyEnumSelect(group, field, path) {
+            const label = $("<label>", { class: "block" }).appendTo(group);
+            let name = field.path;
+            if (field.jsonPath.includes(null)) {
+                name = "/" + path.map(key => String(key).replaceAll("~", "~0").replaceAll("/", "~1")).join("/");
+                $("<span>", { class: "parameter-description block" }).text(name).appendTo(label);
+            }
+            const select = $("<select>", { class: "field", "aria-label": `选择 ${name}` }).appendTo(label);
+            $("<option>", { value: "", disabled: true }).text("选择枚举值").appendTo(select);
+            for (const value of field.allowedValues) $("<option>", { value }).text(value).appendTo(select);
+            select.on("change", () => {
+                const value = select.val();
+                if (!value) return;
+                const body = $("#body-input");
+                try {
+                    body.val(api.updateJsonValue(body.val(), path, value)).trigger("input");
+                } catch (error) {
+                    notify(error.message);
+                    syncBodyEnumFields();
+                }
+            });
         }
 
         function readGlobalHeaders() {
@@ -388,34 +633,42 @@
             const headers = headersForOrigin(serverOrigin());
             $("#configure-global-header").toggleClass("is-configured", headers.length > 0);
             const defaults = new Map(headers.map(header => [header.name.toLowerCase(), header]));
-            const extra = $("#extra-header-fields");
-            extra.find("[data-global-header]").closest(".extra-row").remove();
-            for (const { name } of readRows(extra)) defaults.delete(name.trim().toLowerCase());
+            for (const { name } of readRows("#extra-header-fields")) defaults.delete(name.trim().toLowerCase());
             $("#header-fields .parameter-input").each(function () {
-                const key = this.dataset.parameterKey.slice("header:".length);
-                const header = defaults.get(key);
-                defaults.delete(key);
                 const input = $(this);
                 const initial = input.data("initialHeader");
                 if (!initial) return;
-                input.val(header?.value ?? initial.value).attr("type", header ? "text" : initial.type)
-                    .attr("data-global-header", header?.name ?? null);
+                const header = defaults.get(this.dataset.parameterKey.slice("header:".length));
+                setParameterFieldValue(input, header?.value ?? initial.value);
+                if (initial.type) input.attr("type", header ? "text" : initial.type);
+                input.attr("data-global-header", header?.name ?? null);
             });
-            for (const header of defaults.values()) {
-                addRow(extra, "header", header, true).find(".row-value").attr("data-global-header", header.name);
-            }
         }
 
         function collectGlobalHeaders() {
-            const headers = $("#request-headers [data-global-header]").map(function () {
+            const headers = $("#header-fields [data-global-header]").map(function () {
                 return { name: this.dataset.globalHeader, value: this.value };
             }).get();
             return { origin: globalHeaders?.origin, headers };
         }
 
+        function rememberRequestDraft() {
+            if (!currentOperation) return;
+            const initialHeaders = new Map();
+            $("#header-fields .parameter-input").each(function () {
+                const initial = $(this).data("initialHeader");
+                if (initial) initialHeaders.set(this.dataset.parameterKey, initial.value);
+            });
+            requestDrafts.set(currentOperation.key, {
+                ...collectDraft(), initialHeaders, initialBody: $("#body-input").data("initialBody"), restoreLatestBody
+            });
+        }
+
         function collectDraft() {
             const parameters = {};
-            $(".parameter-input").not("[data-global-header]").each(function () { parameters[this.dataset.parameterKey] = this.value; });
+            $(".parameter-input").not("[data-global-header]").each(function () {
+                if (this.tagName !== "SELECT" || this.selectedIndex > 0) parameters[this.dataset.parameterKey] = this.value;
+            });
             return {
                 server: $("#server-select").val(),
                 parameters,
@@ -428,10 +681,70 @@
 
         function readRows(container) {
             return $(container).children(".extra-row").map(function () {
-                const value = $(this).find(".row-value");
-                if (value.is("[data-global-header]")) return null;
-                return { name: $(this).find(".row-name").val(), value: value.val() };
+                return { name: $(this).find(".row-name").val(), value: $(this).find(".row-value").val() };
             }).get();
+        }
+
+        function valueHistoryReader(input) {
+            if (input.id === "body-input") {
+                const mediaType = api.baseMediaType($("#body-type").val());
+                return draft => api.baseMediaType(draft.mediaType) === mediaType ? draft.body : undefined;
+            }
+            const key = input.dataset.parameterKey;
+            if (key) {
+                const parameter = currentOperation.parameters.find(item => item.key === key);
+                if (parameter && !isPrivateParameter(parameter)) return draft => draft.parameters?.[key];
+                return undefined;
+            }
+            const header = Boolean(input.closest("#extra-header-fields"));
+            const name = $(input).closest(".extra-row").find(".row-name").val().trim();
+            const location = header ? "header" : "query";
+            if (!name || isPrivateParameter({ in: location, name })) return undefined;
+
+            const normalize = value => header ? value.trim().toLowerCase() : value.trim();
+            const expected = normalize(name);
+            const collection = header ? "headers" : "query";
+            return draft => draft[collection]?.filter(row => normalize(row.name) === expected).at(-1)?.value;
+        }
+
+        async function showValueHistory(input) {
+            if (document.activeElement !== input) return;
+            hideValueHistory();
+            if (!currentOperation || input.value.trim()) return;
+            const readValue = valueHistoryReader(input);
+            if (!readValue) return;
+
+            const operationKey = currentOperation.key;
+            const request = { input };
+            valueHistoryRequest = request;
+            try {
+                const values = await history.recent(scope, record => {
+                    if (record.operationKey !== operationKey || !record.draft) return undefined;
+                    const value = readValue(record.draft);
+                    return typeof value === "string" && value.trim() ? value : undefined;
+                });
+                if (valueHistoryRequest !== request || document.activeElement !== input || input.value.trim() || !values.length) return;
+                for (const value of values) {
+                    const preview = value.replace(/\s+/g, " ").trim();
+                    $("<button>", { type: "button", class: "history-item" })
+                        .text(preview.length > 140 ? preview.slice(0, 139) + "…" : preview)
+                        .on("click", () => {
+                            input.value = value;
+                            hideValueHistory();
+                            input.focus();
+                            $(input).trigger("input");
+                        }).appendTo(valueHistoryOptions);
+                }
+                $(input.closest(".parameter-row, .extra-row") || input).after(valueHistory);
+            } catch {
+                if (valueHistoryRequest === request) hideValueHistory();
+            }
+        }
+
+        function hideValueHistory() {
+            valueHistoryRequest = undefined;
+            valueHistoryOptions.empty();
+            valueHistory.detach();
         }
 
         function refreshUrl() {
@@ -457,6 +770,7 @@
                 setRequestError(error.message || "请检查请求参数。");
                 return;
             }
+            restoreLatestBody = false;
             const revision = ++selection;
             const snapshot = api.historySnapshot(operation, draft, request.url, credentials);
             const record = {
@@ -483,9 +797,14 @@
                 controller = null;
                 updateSendButton();
             }
-            if (revision === selection) renderResponse(record);
+            unsavedResponses.set(operation.key, record);
+            if (revision === selection || (currentOperation === operation && !selectedRecord)) {
+                selection++;
+                renderResponse(record);
+            }
             try {
                 record.id = await history.add(record);
+                if (unsavedResponses.get(operation.key) === record) unsavedResponses.delete(operation.key);
                 records = [record, ...records.filter(item => item.id !== record.id)];
                 renderHistory();
             } catch {
@@ -503,66 +822,74 @@
             $("#request-error").text(message).prop("hidden", !message);
         }
 
-        function renderFieldDescriptions(target, groups) {
-            const details = $(target);
-            const list = details.children(".schema-field-groups").empty();
-            for (const { label, fields } of groups) {
-                if (!fields.length) continue;
-                const group = $("<section>", { class: "schema-field-group" }).appendTo(list);
-                if (label) $("<h3>", { class: "schema-field-label" }).text(label).appendTo(group);
-                const rows = $("<dl>").appendTo(group);
-                for (const { path, description } of fields) {
-                    $("<div>", { class: "schema-field-row" }).append(
-                        $("<dt>").text(path), $("<dd>").text(description)
-                    ).appendTo(rows);
-                }
+        function renderResponseFieldDescriptions() {
+            const panel = $("#response-field-descriptions");
+            if (panel.prop("hidden") || panel.children().length) return;
+            const schemas = api.responseBodySchemas(definition, currentOperation.responses, shownResponse?.status, shownResponse?.mediaType);
+            for (const { code, type, schema } of schemas) {
+                appendSchemaFields(panel, `${code} · ${type}`, schema);
             }
-            details.prop("hidden", !list.children().length).prop("open", false);
+            if (!panel.children().length) $("<p>", { class: "field-help" }).text("暂无响应字段说明。").appendTo(panel);
         }
 
-        function renderResponseFieldDescriptions(record) {
-            const schemas = api.responseBodySchemas(definition, currentOperation?.responses, record?.status, record?.mediaType);
-            const groups = schemas.map(({ code, type, schema }) => ({
-                label: `${code} · ${type}`,
-                fields: api.schemaFieldDescriptions(definition, schema)
-            }));
-            renderFieldDescriptions("#response-field-descriptions", groups);
+        function appendSchemaFields(panel, label, schema, editable = false) {
+            const fields = api.schemaFieldTree(definition, schema, editable);
+            if (!fields.length) return;
+            $("<section>", { class: "schema-field-group" }).append(
+                $("<h3>", { class: "schema-field-label" }).text(label),
+                schemaFieldList(fields, panel.is("#request-field-descriptions"))
+            ).appendTo(panel);
         }
 
-        function renderResponseDocs(operation) {
-            const list = $("#response-doc-list").empty();
-            const responses = Object.entries(operation.responses);
-            if (!responses.length) $("<p>", { class: "field-help" }).text("文档未声明响应。").appendTo(list);
-            for (const [code, schema] of responses) {
-                const response = api.resolveReference(definition, schema);
-                const detail = $("<details>", { class: "response-doc" }).appendTo(list);
-                $("<summary>").text(`${code}  ${response?.description || "响应"}`).appendTo(detail);
-                for (const [type, media] of Object.entries(response?.content || {})) {
-                    $("<code>", { class: "response-doc-media" }).text(type).appendTo(detail);
-                    if (media.schema) {
-                        const model = api.resolveReference(definition, media.schema);
-                        $("<pre>", { class: "schema-code" }).text(JSON.stringify(model, null, 2)).appendTo(detail);
-                    }
-                }
-                if (response?.headers) $("<p>", { class: "field-help mt-2" }).text(`响应头：${Object.keys(response.headers).join("、")}`).appendTo(detail);
-                if (response?.$ref) $("<code>", { class: "response-doc-media" }).text(response.$ref).appendTo(detail);
+        function schemaFieldList(fields, showRequired) {
+            const list = $("<ul>", { class: "schema-fields" });
+            for (const { name, type, required, description, allowedValues, editors = [], children } of fields) {
+                const item = $("<li>").appendTo(list);
+                const container = children.length ? $("<details>", { open: true }).appendTo(item) : item;
+                const row = $(children.length ? "<summary>" : "<div>", { class: "schema-field" }).appendTo(container);
+                $("<code>").text(name).appendTo(row);
+                if (showRequired && required) $("<span>", { class: "parameter-required", title: "required" }).text("必填").appendTo(row);
+                $("<span>", { class: "schema-field-type" }).text(type).appendTo(row);
+                if (description) $("<span>", { class: "schema-field-note" }).text(description).appendTo(row);
+                if (allowedValues.length) $("<span>", { class: "schema-field-note" }).text(`可选值 ${allowedValues.join("、")}`).appendTo(row);
+                for (const editor of editors) $("<div>", { "data-body-enum": "" }).data("field", editor).appendTo(container);
+                if (children.length) container.append(schemaFieldList(children, showRequired));
             }
+            return list;
         }
 
         function clearResponse(label = "等待发送请求") {
             shownResponse = undefined;
             $("#response-meta").text(label);
-            $("#response-status, #result-actions, #response-code, #response-note, #response-field-descriptions").prop("hidden", true);
+            $("#response-status, #result-actions, #response-code, #response-note").prop("hidden", true);
+            $("#response-field-descriptions").empty();
             $("#response-empty").prop("hidden", false);
             $("#response-header-list").empty();
             $("#response-headers-empty").prop("hidden", false);
         }
 
+        async function loadLatestResponse(operation, revision) {
+            let record = unsavedResponses.get(operation.key);
+            if (!record) {
+                try {
+                    [record] = await recentRequests(operation.key, 1);
+                } catch {
+                    record = records.find(item => item.operationKey === operation.key);
+                }
+            }
+            if (revision !== selection || !record) return;
+            if (restoreLatestBody && typeof record.draft?.body === "string") {
+                if (valueHistoryRequest?.input.id === "body-input") hideValueHistory();
+                renderRequestBody(operation, record.draft);
+            }
+            renderResponse(record);
+        }
+
         async function renderResponse(record) {
             clearResponse();
-            if (!record?.error || record.status) renderResponseFieldDescriptions(record);
-            if (!record) return;
             shownResponse = record;
+            renderResponseFieldDescriptions();
+            if (!record) return;
             const blob = record.responseBody;
             const statusLabel = record.status ? `${record.status}${record.statusText ? ` ${record.statusText}` : ""}` : record.error;
             const size = blob ? ` · ${formatSize(blob.size)}` : "";
@@ -675,6 +1002,45 @@
             });
         }
 
+        function recentRequests(operationKey, limit) {
+            return history.recent(scope, record => record.operationKey === operationKey ? record : undefined, limit);
+        }
+
+        async function openRequestHistory() {
+            if (!currentOperation) return;
+            const operationKey = currentOperation.key;
+            const list = $("#request-history-list").empty().prop("hidden", true);
+            const status = $("#request-history-status").text("正在读取请求历史…").prop("hidden", false);
+            requestHistoryDialog.showModal();
+            try {
+                const recent = await recentRequests(operationKey);
+                if (!requestHistoryDialog.open || currentOperation.key !== operationKey) return;
+                list.empty();
+                for (const [index, record] of recent.entries()) {
+                    const statusCode = record.status ?? "—";
+                    const item = $("<li>").appendTo(list);
+                    $("<button>", {
+                        type: "button",
+                        class: "request-history-item",
+                        title: record.url,
+                        "aria-label": `${index + 1} - ${record.method} - ${record.url} - ${statusCode}`
+                    }).append(
+                        $("<span>", { class: "history-sequence" }).text(index + 1),
+                        $("<span>", { class: "method-badge", "data-method": record.method }).text(record.method),
+                        $("<code>", { class: "history-url" }).text(record.url),
+                        $("<span>", { class: "history-status", "data-status": statusCode }).text(statusCode)
+                    ).on("click", () => {
+                        requestHistoryDialog.close();
+                        restoreRecord(record);
+                    }).appendTo(item);
+                }
+                status.text("当前接口暂无请求记录").prop("hidden", recent.length > 0);
+                list.prop("hidden", !recent.length);
+            } catch {
+                status.text("当前无法读取浏览器中的记录。");
+            }
+        }
+
         async function loadHistory() {
             try {
                 records = await history.list(scope);
@@ -720,6 +1086,7 @@
             if (!window.confirm("清空当前应用的请求历史？")) return;
             try {
                 await history.clear(scope);
+                unsavedResponses.clear();
                 selectedRecord = undefined;
                 await loadHistory();
                 notify("已清空请求历史");

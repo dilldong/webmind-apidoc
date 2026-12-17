@@ -11,6 +11,9 @@ import io.swagger.v3.oas.annotations.parameters.RequestBody;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import lombok.AllArgsConstructor;
 import org.mind.framework.annotation.Mapping;
+import org.mind.framework.http.Response;
+import org.mind.framework.util.ViewResolver;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.RequestMethod;
 
@@ -35,8 +38,18 @@ public class TestEndpoint {
 
     @Mapping(value = {"/account1/${id}", "/account2/${id}"}, method = RequestMethod.GET)
     @Operation(operationId = "lookupAccount", summary = "Look up an account")
-    public Account lookup2(long accountIdentifier) {
-        return new Account("Joe: "+ accountIdentifier);
+    @Parameter(name= "Authorization", in = ParameterIn.HEADER, description = "Bear Token", schema = @Schema(type = "string", defaultValue = "Bearer xx"))
+    @Parameter(name = "X-Timestamp", in = ParameterIn.HEADER, description = "请求时间戳 ms", schema = @Schema(type = "integer"))
+    @Parameter(name = "X-Device-Type", in = ParameterIn.HEADER, description = "渠道类型:web/ios/android", schema = @Schema(allowableValues = {"web","ios","android"}))
+    @ApiResponse(responseCode = "200", description = "OK", useReturnTypeSchema = true)
+    public Response<Account> lookup2(long accountIdentifier) {
+        Payload payload = new Payload();
+        payload.name = "test name";
+        payload.type = "String";
+        return ViewResolver.response(HttpStatus.OK,
+                new Account("Joe: "+ accountIdentifier,
+                        List.of(1,2,3),
+                        List.of(payload)));
     }
 
     @Mapping(value = {"/lookup/${id}"}, method = RequestMethod.GET)
@@ -118,8 +131,10 @@ public class TestEndpoint {
     }
 
     public static class Payload {
-        @Schema(description = "A display name")
+        @Schema(description = "A display name", requiredMode = Schema.RequiredMode.REQUIRED)
         public String name;
+        @Schema(description = "Type", allowableValues = {"Male", "Female"}, requiredMode = Schema.RequiredMode.REQUIRED)
+        public String type;
     }
 
     @Schema(name = "Collision")
@@ -134,7 +149,14 @@ public class TestEndpoint {
 
     @AllArgsConstructor
     public static class Account {
+        @Schema(description = "A display name")
         public String name;
+
+        @Schema(description = "ID List")
+        public List<Integer> valueList;
+
+        @Schema(description = "List")
+        public List<Payload> list;
     }
 
 }
